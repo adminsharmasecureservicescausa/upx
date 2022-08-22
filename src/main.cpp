@@ -31,6 +31,17 @@
 #include "packer.h"
 #include "p_elf.h"
 
+#if defined(_WIN32) || 1
+TEST_CASE("testing snprintf") {
+    // runtime check that Win32/MinGW <stdio.h> works as expected
+    long long ll = -1;
+    unsigned long long llu = (unsigned long long) ll;
+    char buf[64];
+    snprintf(buf, sizeof(buf), ".%d.%ld.%lld.%u.%lu.%llu", -3, -2L, ll, 3U, 2LU, llu);
+    CHECK(strcmp(buf, ".-3.-2.-1.3.2.18446744073709551615") == 0);
+}
+#endif
+
 /*************************************************************************
 // options
 **************************************************************************/
@@ -926,8 +937,6 @@ static int get_options(int argc, char **argv) {
         {"crp-zlib-ml", 0x31, N, 821},
         {"crp-zlib-wb", 0x31, N, 822},
         {"crp-zlib-st", 0x31, N, 823},
-        // [deprecated - only for compatibility with UPX 2.0x]
-        {"crp-ms", 0x31, N, 807},
 
         // atari/tos
         {"split-segments", 0x10, N, 650},
@@ -1390,6 +1399,7 @@ void upx_compiler_sanity_check(void) {
     assert(testNoAliasing(&u.v_long, &u.v_llong));
 #endif
 
+    // check working -fno-strict-overflow
     assert(TestIntegerWrap<int>::inc(0));
     assert(!TestIntegerWrap<int>::inc(INT_MAX));
     assert(TestIntegerWrap<int>::dec(0));
@@ -1407,15 +1417,23 @@ void upx_compiler_sanity_check(void) {
 int upx_main(int argc, char *argv[]) {
     int i;
     static char default_argv0[] = "upx";
+    if (!argv[0] || !argv[0][0])
+        argv[0] = default_argv0;
+    argv0 = argv[0];
 
     upx_compiler_sanity_check();
+    {
+        doctest::Context context;
+        context.setOption("-dt-minimal", "true");
+        int dr = context.run();
+        if (context.shouldExit() || dr != 0)
+            e_exit(EXIT_INIT);
+    }
+
     // Allow serial re-use of upx_main() as a subroutine
     done_output_name = 0;
     opt->reset();
 
-    if (!argv[0] || !argv[0][0])
-        argv[0] = default_argv0;
-    argv0 = argv[0];
 #if (ACC_OS_CYGWIN || ACC_OS_DOS16 || ACC_OS_DOS32 || ACC_OS_EMX || ACC_OS_TOS || ACC_OS_WIN16 ||  \
      ACC_OS_WIN32 || ACC_OS_WIN64)
     {
@@ -1569,17 +1587,6 @@ int __acc_cdecl_main main(int argc, char *argv[]) {
     acc_wildargv(&argc, &argv);
     // srand((int) time(nullptr));
     srand((int) clock());
-
-#if defined(_WIN32) || 1
-    // runtime check that Win32/MinGW <stdio.h> works as expected
-    {
-        long long ll = argc < 0 ? 0 : -1;
-        unsigned long long llu = (unsigned long long) ll;
-        char buf[256];
-        snprintf(buf, sizeof(buf), ".%d.%ld.%lld.%u.%lu.%llu", -3, -2L, ll, 3U, 2LU, llu);
-        assert(strcmp(buf, ".-3.-2.-1.3.2.18446744073709551615") == 0);
-    }
-#endif
 
     int r = upx_main(argc, argv);
 

@@ -710,6 +710,9 @@ ACC_COMPILE_TIME_ASSERT_HEADER((std::is_same<unsigned long long, upx_uint64_t>::
 #include "util.h"
 #include "console.h"
 
+//#define DOCTEST_CONFIG_DISABLE
+#include <doctest/doctest.h>
+
 
 // classes
 class ElfLinker;

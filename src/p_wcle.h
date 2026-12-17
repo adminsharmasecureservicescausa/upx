@@ -2,8 +2,8 @@
 
    This file is part of the UPX executable compressor.
 
-   Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-   Copyright (C) 1996-2021 Laszlo Molnar
+   Copyright (C) Markus Franz Xaver Johannes Oberhumer
+   Copyright (C) Laszlo Molnar
    All Rights Reserved.
 
    UPX and the UCL library are free software; you can redistribute them
@@ -25,38 +25,37 @@
    <markus@oberhumer.com>               <ezerotven+github@gmail.com>
  */
 
-
-#ifndef __UPX_P_WCLE_H
-#define __UPX_P_WCLE_H 1
-
+#pragma once
 
 /*************************************************************************
 // watcom/le
 **************************************************************************/
 
-class PackWcle final : public Packer, public LeFile
-{
+class PackWcle final : public Packer, public LeFile {
     typedef Packer super;
+
 public:
-    PackWcle(InputFile *f) : super(f), LeFile(f) { bele = &N_BELE_RTP::le_policy; }
+    explicit PackWcle(InputFile *f) : super(f), LeFile(f) { bele = &N_BELE_RTP::le_policy; }
     virtual int getVersion() const override { return 13; }
     virtual int getFormat() const override { return UPX_F_WATCOM_LE; }
     virtual const char *getName() const override { return "watcom/le"; }
-    virtual const char *getFullName(const options_t *) const override { return "i386-dos32.watcom.le"; }
+    virtual const char *getFullName(const Options *) const override {
+        return "i386-dos32.watcom.le";
+    }
     virtual const int *getCompressionMethods(int method, int level) const override;
     virtual const int *getFilters() const override;
 
     virtual void pack(OutputFile *fo) override;
     virtual void unpack(OutputFile *fo) override;
 
-    virtual bool canPack() override;
-    virtual int canUnpack() override;
+    virtual tribool canPack() override;
+    virtual tribool canUnpack() override;
 
 protected:
     virtual void handleStub(OutputFile *fo);
 
     virtual void buildLoader(const Filter *ft) override;
-    virtual Linker* newLinker() const override;
+    virtual Linker *newLinker() const override;
 
     virtual void readObjectTable() override;
     virtual void encodeObjectTable();
@@ -82,12 +81,9 @@ protected:
     // temporary copy of the object descriptors
     MemBuffer iobject_desc;
 
-    int big_relocs;
-    bool has_extra_code;
-    unsigned neweip;
+    int big_relocs = 0;
+    bool has_extra_code = false;
+    unsigned neweip = 0;
 };
-
-
-#endif /* already included */
 
 /* vim:set ts=4 sw=4 et: */

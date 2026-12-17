@@ -2,9 +2,9 @@
 
    This file is part of the UPX executable compressor.
 
-   Copyright (C) 2004-2021 John Reiser
-   Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-   Copyright (C) 1996-2021 Laszlo Molnar
+   Copyright (C) John Reiser
+   Copyright (C) Markus Franz Xaver Johannes Oberhumer
+   Copyright (C) Laszlo Molnar
    All Rights Reserved.
 
    UPX and the UCL library are free software; you can redistribute them
@@ -30,23 +30,26 @@
  */
 
 
+#define ALLOW_INT_PLUS_MEMBUFFER 1
 #include "conf.h"
 
 #include "file.h"
 #include "filter.h"
 #include "packer.h"
 #include "p_vmlinx.h"
+#define WANT_EHDR_ENUM 1
+#include "p_elf_enum.h"
 #include "linker.h"
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-linux.kernel.vmlinux.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/amd64-linux.kernel.vmlinux.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/arm.v5a-linux.kernel.vmlinux.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/armeb.v5a-linux.kernel.vmlinux.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc-linux.kernel.vmlinux.h"
 
 
@@ -98,7 +101,18 @@ PackVmlinuxBase<T>::compare_Phdr(void const *aa, void const *bb)
             if (xa > xb)         return  1;
     if (a->p_paddr < b->p_paddr) return -1;  // ascending by .p_paddr
     if (a->p_paddr > b->p_paddr) return  1;
-    return  0;
+    // What could remain?
+    // try to make sort order deterministic and just compare more fields
+#define CMP(field) \
+    if (a->field != b->field) return a->field < b->field ? -1 : 1
+    CMP(p_offset);
+    CMP(p_vaddr);
+    CMP(p_filesz);
+    CMP(p_memsz);
+    CMP(p_flags);
+    CMP(p_align);
+#undef CMP
+    return 0;
 }
 
 template <class T>
@@ -106,31 +120,30 @@ typename T::Shdr const *PackVmlinuxBase<T>::getElfSections()
 {
     unsigned const e_shnum = ehdri.e_shnum;
     if (ehdri.e_shentsize != sizeof(*shdri)
-    ||  (unsigned long)file_size < ehdri.e_shoff
-    ||  (unsigned long)file_size < ehdri.e_shoff + ehdri.e_shentsize * e_shnum) {
-        throwCantPack("bad ElfXX_Shdrs");
+    ||  file_size_u < ehdri.e_shoff
+    ||  file_size_u < ehdri.e_shoff + mem_size(ehdri.e_shentsize, e_shnum)) {
+        infoWarning("bad ElfXX_Shdrs");
+        return nullptr;
     }
     shdri = new Shdr[(unsigned) e_shnum];
     fi->seek(ehdri.e_shoff, SEEK_SET);
     fi->readx(shdri, e_shnum * sizeof(*shdri));
     unsigned const e_shstrndx = ehdri.e_shstrndx;
     if (e_shnum <= e_shstrndx) {
-        char msg[50]; snprintf(msg, sizeof(msg),
-                "bad .e_shstrndx %#x", e_shstrndx);
-        throwCantPack(msg);
+        infoWarning("bad .e_shstrndx %#x", e_shstrndx);
+        return nullptr;
     }
     Shdr const *p = &shdri[e_shstrndx];
     if (Shdr::SHT_STRTAB==p->sh_type
-    &&  p->sh_offset  <= ((unsigned long)file_size - sizeof(*shdri))
-    &&  p->sh_size    <= ((unsigned long)file_size - p->sh_offset)
-    &&  p->sh_name    <= ((unsigned long)file_size - p->sh_offset)
-    &&  10            <= ((unsigned long)file_size - p->sh_name)
+    &&  p->sh_offset  <= (file_size_u - sizeof(*shdri))
+    &&  p->sh_size    <= (file_size_u - p->sh_offset)
+    &&  p->sh_name    <= (file_size_u - p->sh_offset)
+    &&  10            <= (file_size_u - p->sh_name)
         // 10 == (1+ strlen(".shstrtab"))
     ) {
         if (p->sh_size <= p->sh_name) {
-            char msg[50]; snprintf(msg, sizeof(msg),
-                "bad .shstrtab _Shdr[%u]", (unsigned)ehdri.e_shstrndx);
-            throwCantPack(msg);
+            infoWarning("bad .shstrtab _Shdr[%u]", (unsigned)ehdri.e_shstrndx);
+            return nullptr;
         }
         shstrtab = new char[1+ p->sh_size];
         fi->seek(p->sh_offset, SEEK_SET);
@@ -144,7 +157,7 @@ typename T::Shdr const *PackVmlinuxBase<T>::getElfSections()
 }
 
 template <class T>
-bool PackVmlinuxBase<T>::canPack()
+tribool PackVmlinuxBase<T>::canPack()
 {
     fi->seek(0, SEEK_SET);
     fi->readx(&ehdri, sizeof(ehdri));
@@ -195,7 +208,7 @@ bool PackVmlinuxBase<T>::canPack()
     fi->readx(phdri, ehdri.e_phnum * sizeof(*phdri));
 
     // Put PT_LOAD together at the beginning, ascending by .p_paddr.
-    qsort(phdri, ehdri.e_phnum, sizeof(*phdri), compare_Phdr);
+    upx_qsort(phdri, ehdri.e_phnum, sizeof(*phdri), compare_Phdr);
 
     // Find convex hull of physical addresses, and count the PT_LOAD.
     // Ignore ".bss": .p_filesz < .p_memsz
@@ -271,11 +284,15 @@ void PackVmlinuxBase<T>::pack(OutputFile *fo)
     memset(ibuf, 0, sz_ptload);
     for (unsigned j = 0; j < ehdri.e_phnum; ++j) {
         if (Phdr::PT_LOAD==phdri[j].p_type) {
+            unsigned const off = (unsigned) phdri[j].p_paddr - paddr_min;
+            if (sz_ptload < off || (sz_ptload - off) < phdri[j].p_filesz) {
+                throwCantPack("bad PT_LOAD[%u]", j);  // p_paddr + p_filesz wrapped
+            }
             fi->seek(phdri[j].p_offset, SEEK_SET);
-            fi->readx(ibuf + ((unsigned) phdri[j].p_paddr - paddr_min), phdri[j].p_filesz);
+            fi->readx(ibuf + off, phdri[j].p_filesz);
         }
     }
-    checkAlreadyPacked(ibuf + ph.u_len - 1024, 1024);
+    checkAlreadyPacked(ibuf + (ph.u_len - 1024), 1024);
 
     // prepare filter
     ph.filter = 0;
@@ -317,7 +334,7 @@ void PackVmlinuxBase<T>::pack(OutputFile *fo)
         if (UPX_E_OK!=r || len_unc<=len_cpr)  // FIXME: allow no compression
             throwInternalError("Ehdr compression failed");
 
-        __packed_struct(b_info) // 12-byte header before each compressed block
+        packed_struct(b_info) { // 12-byte header before each compressed block
             NE32 sz_unc;  // uncompressed_size
             NE32 sz_cpr;  //   compressed_size
             unsigned char b_method;  // compression algorithm
@@ -325,7 +342,7 @@ void PackVmlinuxBase<T>::pack(OutputFile *fo)
             unsigned char b_cto8;  // filter parameter
             unsigned char b_unused;  // FIXME: !=0  for partial-block unfilter
             // NE32 f_offset, f_len;  // only if    partial-block unfilter
-        __packed_struct_end()
+        };
 
         struct b_info hdr_info;
         set_be32(&hdr_info.sz_unc, len_unc);
@@ -554,7 +571,7 @@ void PackVmlinuxBase<T>::pack(OutputFile *fo)
 }
 
 template <class T>
-int PackVmlinuxBase<T>::canUnpack()
+tribool PackVmlinuxBase<T>::canUnpack()
 {
     fi->seek(0, SEEK_SET);
     fi->readx(&ehdri, sizeof(ehdri));
@@ -632,7 +649,7 @@ void PackVmlinuxBase<T>::unpack(OutputFile *fo)
     ph.c_len = p_note0->sh_size - sizeof(word);
     ibuf.alloc(ph.c_len);
     fi->readx(ibuf, ph.c_len);
-    obuf.allocForUncompression(ph.u_len);
+    obuf.allocForDecompression(ph.u_len);
     decompress(ibuf, obuf, false);
     fo->write(obuf, ph.u_len);
     obuf.dealloc();
@@ -644,7 +661,7 @@ void PackVmlinuxBase<T>::unpack(OutputFile *fo)
     }
     ibuf.alloc(ph.c_len);
     fi->readx(ibuf, ph.c_len);
-    obuf.allocForUncompression(ph.u_len);
+    obuf.allocForDecompression(ph.u_len);
     decompress(ibuf, obuf);
 
     Filter ft(ph.level);
@@ -661,7 +678,7 @@ void PackVmlinuxBase<T>::unpack(OutputFile *fo)
     ph.c_len = p_note1->sh_size - sizeof(word);
     ibuf.alloc(ph.c_len);
     fi->readx(ibuf, p_note1->sh_size - sizeof(ph.u_len));
-    obuf.allocForUncompression(ph.u_len);
+    obuf.allocForDecompression(ph.u_len);
     decompress(ibuf, obuf, false);
     fo->write(obuf, ph.u_len);
     obuf.dealloc();
@@ -776,7 +793,7 @@ Linker* PackVmlinuxI386::newLinker() const
 void PackVmlinuxI386::buildLoader(const Filter *ft)
 {
     // prepare loader
-    initLoader(stub_i386_linux_kernel_vmlinux, sizeof(stub_i386_linux_kernel_vmlinux));
+    initLoader(EM_386, stub_i386_linux_kernel_vmlinux, sizeof(stub_i386_linux_kernel_vmlinux));
     addLoader("LINUX000",
               (0x40==(0xf0 & ft->id)) ? "LXCKLLT1" : (ft->id ? "LXCALLT1" : ""),
               "LXMOVEUP",
@@ -801,7 +818,7 @@ void PackVmlinuxI386::buildLoader(const Filter *ft)
 void PackVmlinuxAMD64::buildLoader(const Filter *ft)
 {
     // prepare loader
-    initLoader(stub_amd64_linux_kernel_vmlinux, sizeof(stub_amd64_linux_kernel_vmlinux));
+    initLoader(EM_AMD64, stub_amd64_linux_kernel_vmlinux, sizeof(stub_amd64_linux_kernel_vmlinux));
     addLoader("LINUX000",
               (0x40==(0xf0 & ft->id)) ? "LXCKLLT1" : (ft->id ? "LXCALLT1" : ""),
               "LXMOVEUP",
@@ -867,7 +884,7 @@ Linker* PackVmlinuxPPC64LE::newLinker() const
 void PackVmlinuxARMEL::buildLoader(const Filter *ft)
 {
     // prepare loader
-    initLoader(stub_arm_v5a_linux_kernel_vmlinux, sizeof(stub_arm_v5a_linux_kernel_vmlinux));
+    initLoader(EM_ARM, stub_arm_v5a_linux_kernel_vmlinux, sizeof(stub_arm_v5a_linux_kernel_vmlinux));
     addLoader("LINUX000", nullptr);
     if (ft->id) {
         assert(ft->calls > 0);
@@ -889,7 +906,7 @@ void PackVmlinuxARMEL::buildLoader(const Filter *ft)
 void PackVmlinuxARMEB::buildLoader(const Filter *ft)
 {
     // prepare loader
-    initLoader(stub_armeb_v5a_linux_kernel_vmlinux, sizeof(stub_armeb_v5a_linux_kernel_vmlinux));
+    initLoader(EM_ARM, stub_armeb_v5a_linux_kernel_vmlinux, sizeof(stub_armeb_v5a_linux_kernel_vmlinux));
     addLoader("LINUX000", nullptr);
     if (ft->id) {
         assert(ft->calls > 0);
@@ -911,7 +928,7 @@ void PackVmlinuxARMEB::buildLoader(const Filter *ft)
 void PackVmlinuxPPC32::buildLoader(const Filter *ft)
 {
     // prepare loader
-    initLoader(stub_powerpc_linux_kernel_vmlinux, sizeof(stub_powerpc_linux_kernel_vmlinux));
+    initLoader(EM_PPC, stub_powerpc_linux_kernel_vmlinux, sizeof(stub_powerpc_linux_kernel_vmlinux));
     addLoader("LINUX000", nullptr);
     if (ft->id) {
         assert(ft->calls > 0);
@@ -933,12 +950,12 @@ void PackVmlinuxPPC32::buildLoader(const Filter *ft)
     addLoader("IDENTSTR,UPX1HEAD", nullptr);
 }
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc64le-linux.kernel.vmlinux.h"
 void PackVmlinuxPPC64LE::buildLoader(const Filter *ft)
 {
     // prepare loader
-    initLoader(stub_powerpc64le_linux_kernel_vmlinux, sizeof(stub_powerpc64le_linux_kernel_vmlinux));
+    initLoader(EM_PPC, stub_powerpc64le_linux_kernel_vmlinux, sizeof(stub_powerpc64le_linux_kernel_vmlinux));
     addLoader("LINUX000", nullptr);
     if (ft->id) {
         assert(ft->calls > 0);
@@ -961,15 +978,15 @@ void PackVmlinuxPPC64LE::buildLoader(const Filter *ft)
 }
 
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-linux.kernel.vmlinux-head.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/amd64-linux.kernel.vmlinux-head.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/arm.v5a-linux.kernel.vmlinux-head.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/armeb.v5a-linux.kernel.vmlinux-head.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc-linux.kernel.vmlinux-head.h"
 
 unsigned PackVmlinuxI386::write_vmlinux_head(
@@ -1156,6 +1173,7 @@ bool PackVmlinuxPPC32::has_valid_vmlinux_head()
     return false;
 }
 
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc64le-linux.kernel.vmlinux-head.h"
 bool PackVmlinuxPPC64LE::has_valid_vmlinux_head()
 {
@@ -1227,8 +1245,9 @@ Linker* PackVmlinuxAMD64::newLinker() const
 
 
 // instantiate instances
-template class PackVmlinuxBase<ElfClass_LE32>;
 template class PackVmlinuxBase<ElfClass_BE32>;
+// template class PackVmlinuxBase<ElfClass_BE64>; // currently not used
+template class PackVmlinuxBase<ElfClass_LE32>;
 template class PackVmlinuxBase<ElfClass_LE64>;
 
 /* vim:set ts=4 sw=4 et: */

@@ -2,8 +2,8 @@
 
    This file is part of the UPX executable compressor.
 
-   Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-   Copyright (C) 1996-2021 Laszlo Molnar
+   Copyright (C) Markus Franz Xaver Johannes Oberhumer
+   Copyright (C) Laszlo Molnar
    All Rights Reserved.
 
    UPX and the UCL library are free software; you can redistribute them
@@ -25,14 +25,23 @@
    <markus@oberhumer.com>               <ezerotven+github@gmail.com>
  */
 
-#ifndef __UPX_OPTIONS_H
-#define __UPX_OPTIONS_H 1
+#pragma once
+
+struct Options;
+#define options_t Options // old name
+
+// global options, see class PackMaster for per-file local options
+extern Options *opt;
+
+#if WITH_THREADS
+extern std::mutex opt_lock_mutex; // for locking "opt"
+#endif
 
 /*************************************************************************
-// globals
+// command line options
 **************************************************************************/
 
-// options - command
+// main command
 enum {
     CMD_NONE,
     CMD_COMPRESS,
@@ -40,21 +49,23 @@ enum {
     CMD_TEST,
     CMD_LIST,
     CMD_FILEINFO,
+    CMD_SYSINFO,
     CMD_HELP,
     CMD_LICENSE,
-    CMD_VERSION
+    CMD_VERSION,
 };
 
-struct options_t {
-    int cmd;
+forceinline constexpr bool opt_is_compress(int cmd) noexcept {
+    return cmd == CMD_NONE || cmd == CMD_COMPRESS;
+}
 
-    // mp (meta) options
-    int mp_compress_task;
-    bool mp_query_format;
-    bool mp_query_num_tasks;
+struct Options final {
+    noinline void reset() noexcept;
+
+    int cmd; // CMD_xxx
 
     // compression options
-    int method;
+    int method; // M_xxx
     bool method_lzma_seen;
     bool method_nrv2b_seen;
     bool method_nrv2d_seen;
@@ -62,22 +73,26 @@ struct options_t {
     int level;  // compression level 1..10
     int filter; // preferred filter from Packer::getFilters()
     bool ultra_brute;
-    bool all_methods; // try all available compression methods ?
-    bool all_methods_use_lzma;
-    bool all_filters; // try all available filters ?
-    bool no_filter;   // force no filter
-    bool prefer_ucl;  // prefer UCL
-    bool exact;       // user requires byte-identical decompression
+    bool all_methods; // try all available compression methods
+    int all_methods_use_lzma;
+    bool all_methods_no_zstd;   // --no-zstd: --brute and --all-methods skip M_ZSTD
+    bool all_methods_no_misa77; // --no-misa77: --brute and --all-methods skip M_MISA77
+    bool all_filters;           // try all available filters
+    bool no_filter;             // force no filter
+    bool prefer_ucl;            // prefer UCL
+    bool exact;                 // user requires byte-identical decompression
 
     // other options
     int backup;
     int console;
     int force;
+    bool force_overwrite;
     int info_mode;
     bool ignorewarn;
     bool no_env;
     bool no_progress;
     const char *output_name;
+    bool preserve_link;
     bool preserve_mode;
     bool preserve_ownership;
     bool preserve_timestamp;
@@ -85,48 +100,55 @@ struct options_t {
     int verbose;
     bool to_stdout;
 
-    // debug options
-    struct {
-        int debug_level;
-        bool disable_random_id; // for Packer::getRandomId()
-        const char *dump_stub_loader;
-        char fake_stub_version[4 + 1]; // for internal debugging
-        char fake_stub_year[4 + 1];    // for internal debugging
-    } debug;
-
     // overlay handling
     enum { SKIP_OVERLAY = 0, COPY_OVERLAY = 1, STRIP_OVERLAY = 2 };
     int overlay;
 
-    // compression runtime parameters - see struct XXX_compress_config_t
-    struct crp_t {
-        lzma_compress_config_t crp_lzma;
-        ucl_compress_config_t crp_ucl;
-        zlib_compress_config_t crp_zlib;
-        void reset() {
-            crp_lzma.reset();
-            crp_ucl.reset();
-            crp_zlib.reset();
-        }
-    };
-    crp_t crp;
-
-    // CPU
+    // CPU options for i086/i386
     enum {
         CPU_DEFAULT = 0,
         CPU_8086 = 1,
         CPU_286 = 2,
         CPU_386 = 3,
         CPU_486 = 4,
-        CPU_586 = 5,
-        CPU_686 = 6
     };
-    int cpu;
+    int cpu_x86;
+
+    // debug options
+    struct {
+        int debug_level;
+        bool disable_random_id; // for Packer::getRandomId()
+        const char *dump_stub_loader;
+        char fake_stub_version[4 + 1];     // for internal debugging
+        char fake_stub_year[4 + 1];        // for internal debugging
+        bool getopt_throw_instead_of_exit; // for internal doctest checks
+        bool use_random_method;            // for internal debugging / fuzz testing
+        bool use_random_filter;            // for internal debugging / fuzz testing
+    } debug;
+
+    // CRP - Compression Runtime Parameters (undocumented and subject to change)
+    struct {
+        bzip2_compress_config_t crp_bzip2;
+        lzma_compress_config_t crp_lzma;
+        ucl_compress_config_t crp_ucl;
+        zlib_compress_config_t crp_zlib;
+        zstd_compress_config_t crp_zstd;
+        void reset() noexcept {
+            crp_bzip2.reset();
+            crp_lzma.reset();
+            crp_ucl.reset();
+            crp_zlib.reset();
+            crp_zstd.reset();
+        }
+    } crp;
 
     // options for various executable formats
     struct {
         bool split_segments;
     } atari_tos;
+    struct {
+        bool force_macos; // undocumented temporary option until we fix macOS 13+ support
+    } darwin_macho;
     struct {
         bool coff;
     } djgpp2_coff;
@@ -134,12 +156,6 @@ struct options_t {
         bool force_stub;
         bool no_reloc;
     } dos_exe;
-    struct {
-        bool boot_only;
-        bool no_align;
-        bool do_8bit;
-        bool do_8mib;
-    } ps1_exe;
     struct {
         unsigned blocksize;
         bool force_execve;      // force the linux/386 execve format
@@ -150,25 +166,30 @@ struct options_t {
         unsigned char osabi0;   // replacement if 0==.e_ident[EI_OSABI]
         bool preserve_build_id; // copy the build-id to the compressed binary
         bool android_shlib;     // keep some ElfXX_Shdr for dlopen()
+        bool android_old;       // < Android_10 ==> no memfd_create, inconsistent __NR_ftruncate
         bool force_pie;         // choose DF_1_PIE instead of is_shlib
+        bool catch_sigsegv;     // to debug hardware or de-compressor
     } o_unix;
+    struct {
+        bool boot_only;
+        bool no_align;
+        bool do_8bit;
+        bool do_8mib;
+    } ps1_exe;
     struct {
         bool le;
     } watcom_le;
     struct {
         int compress_exports;
         int compress_icons;
-        int compress_resources;
-        signed char compress_rt[25]; // 25 == RT_LAST
+        upx::TriBool<upx_int8_t, true> compress_resources;
+        upx::TriBool<upx_int8_t, true> compress_rt[25]; // 25 == RT_LAST
         int strip_relocs;
         const char *keep_resource;
     } win32_pe;
 
-    void reset();
+private: // UPX conventions
+    UPX_CXX_DISABLE_NEW_DELETE_NO_VIRTUAL(Options)
 };
-
-extern struct options_t *opt;
-
-#endif /* already included */
 
 /* vim:set ts=4 sw=4 et: */

@@ -2,9 +2,9 @@
 
    This file is part of the UPX executable compressor.
 
-   Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-   Copyright (C) 1996-2021 Laszlo Molnar
-   Copyright (C) 2000-2021 John F. Reiser
+   Copyright (C) Markus Franz Xaver Johannes Oberhumer
+   Copyright (C) Laszlo Molnar
+   Copyright (C) John F. Reiser
    All Rights Reserved.
 
    UPX and the UCL library are free software; you can redistribute them
@@ -50,9 +50,9 @@
 //
 **************************************************************************/
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-linux.elf.interp-entry.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-linux.elf.interp-fold.h"
 
 PackLinuxElf32x86interp::PackLinuxElf32x86interp(InputFile *f) :
@@ -64,7 +64,7 @@ PackLinuxElf32x86interp::~PackLinuxElf32x86interp()
 {
 }
 
-bool PackLinuxElf32x86interp::canPack()
+tribool PackLinuxElf32x86interp::canPack()
 {
     if (opt->o_unix.make_ptinterp) {
         return true;
@@ -109,7 +109,8 @@ void PackLinuxElf32x86interp::pack1(OutputFile *fo, Filter &)
     h3.phdr[1].p_flags = Elf32_Phdr::PF_W | Elf32_Phdr::PF_R;
     h3.phdr[1].p_align = 1;
     h3.phdr[2].p_type = PT_INTERP;
-    h3.phdr[2].p_offset = (char *)&h3.phdr[2].p_vaddr - (char *)&h3;
+    // h3.phdr[2].p_offset = (char *)&h3.phdr[2].p_vaddr - (char *)&h3;
+    h3.phdr[2].p_offset = offsetof(cprElfHdr3, phdr[2].p_vaddr);
     memcpy(&h3.phdr[2].p_vaddr, "/upxrun", h3.phdr[2].p_filesz = 8);
     h3.phdr[2].p_align = 1;
 
@@ -147,7 +148,7 @@ off_t PackLinuxElf32x86interp::pack3(OutputFile *fo, Filter &/*ft*/)
     }
     elfout.phdr[0].p_paddr = elfout.phdr[0].p_vaddr = base - sz;
     if (opt->o_unix.make_ptinterp) {
-        initLoader(stub_i386_linux_elf_interp_entry, sizeof(stub_i386_linux_elf_interp_entry));
+        initLoader(0, stub_i386_linux_elf_interp_entry, sizeof(stub_i386_linux_elf_interp_entry));
         linker->addSection("FOLDEXEC", stub_i386_linux_elf_interp_fold, sizeof(stub_i386_linux_elf_interp_fold), 0);
 
         addLoader("LXPTI000", nullptr);
@@ -205,7 +206,6 @@ void PackLinuxElf32x86interp::unpack(OutputFile *fo)
     Elf32_Ehdr *const ehdr = (Elf32_Ehdr *) u.buf;
     Elf32_Phdr const *phdr = (Elf32_Phdr *) (u.buf + sizeof(*ehdr));
 
-    unsigned szb_info = sizeof(b_info);
     {
         fi->seek(0, SEEK_SET);
         fi->readx(u.buf, MAX_INTERP_HDR);
@@ -223,16 +223,24 @@ void PackLinuxElf32x86interp::unpack(OutputFile *fo)
     if (file_size > (off_t)orig_file_size || blocksize > orig_file_size)
         throwCantUnpack("file header corrupted");
 
-    ibuf.alloc(blocksize + OVERHEAD);
+    ibuf.alloc(blocksize + OVERHEAD + (blocksize >> ELF_NRV_FUDGE));
     b_info bhdr; memset(&bhdr, 0, sizeof(bhdr));
     fi->readx(&bhdr, szb_info);
     ph.u_len = get_te32(&bhdr.sz_unc);
     ph.c_len = get_te32(&bhdr.sz_cpr);
     ph.filter_cto = bhdr.b_cto8;
+    // sz_unc/sz_cpr come straight from the packed file's b_info; the Ehdr+Phdrs
+    // decompress into the fixed-size u.buf[MAX_INTERP_HDR] on the stack, so the
+    // sibling ElfXX/Mach unpackers that size their output buffer to u_len don't
+    // overflow, but this one would. Bound u_len to the buffer.
+    if (ph.c_len == 0 || ph.u_len < sizeof(*ehdr) || ph.u_len > MAX_INTERP_HDR)
+        throwCantUnpack("b_info corrupted");
 
     // Uncompress Ehdr and Phdrs.
     fi->readx(ibuf, ph.c_len);
     decompress(ibuf, (upx_byte *)ehdr, false);
+    if ((ph.u_len - sizeof(*ehdr)) / sizeof(*phdr) < ehdr->e_phnum)
+        throwCantUnpack("bad compressed e_phnum");
 
     total_in = 0;
     total_out = 0;

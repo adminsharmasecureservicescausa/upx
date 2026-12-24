@@ -3,8 +3,8 @@
 ;
 ;  This file is part of the UPX executable compressor.
 ;
-;  Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-;  Copyright (C) 1996-2021 Laszlo Molnar
+;  Copyright (C) Markus Franz Xaver Johannes Oberhumer
+;  Copyright (C) Laszlo Molnar
 ;  All Rights Reserved.
 ;
 ;  UPX and the UCL library are free software; you can redistribute them
@@ -27,9 +27,9 @@
 ;
 */
 
+#include "../../version.h"
 #define         UPX102  1
 #include "arch/i386/macros.S"
-
 
 // =============
 // ============= ENTRY POINT
@@ -54,7 +54,11 @@ section         PEICONS1
 section         PEICONS2
                 addw    [edi + icon_offset], offset icon_delta
 section         PETLSHAK
-                mov     dword ptr [edi + tls_address], offset tls_value
+                lea     eax, [edi + tls_address]
+                push    [eax]   // save the TLS index
+                mov     dword ptr [eax], offset tls_value // restore compressed data overwritten by the TLS index
+                push    eax
+
 section         PEMAIN02
                 push    edi
 section         PEMAIN03
@@ -69,9 +73,21 @@ section         PEMAIN03
 #include "arch/i386/nrv2e_d32.S"
 #include "arch/i386/lzma_d.S"
 
+section         ZSTD_F
+zstd_f:
+#include "arch/i386/zstd_d_cf.S"
+section         ZSTD_S
+zstd_s:
+#include "arch/i386/zstd_d_cs.S"
+
 // =============
 section         PEMAIN10
                 pop     esi             // load vaddr
+
+section         PETLSHAK2               // restore the TLS index
+                pop     edi
+                pop     eax
+                mov     [edi], eax
 
 // =============
 // ============= CALLTRICK

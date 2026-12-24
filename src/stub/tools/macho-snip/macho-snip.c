@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0+
-// Copyright 2022 BitWagon Software LLC.  All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) BitWagon Software LLC.  All rights reserved.
+
+/* clang-format off */
 
 #include <errno.h>
 #include <stdio.h>

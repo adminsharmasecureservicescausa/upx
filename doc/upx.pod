@@ -13,7 +13,7 @@ B<upx> S<[ I<command> ]> S<[ I<options> ]> I<filename>...
 =head1 ABSTRACT
 
                     The Ultimate Packer for eXecutables
-   Copyright (c) 1996-2021 Markus Oberhumer, Laszlo Molnar & John Reiser
+   Copyright (c) 1996-2026 Markus Oberhumer, Laszlo Molnar & John Reiser
                            https://upx.github.io
 
 
@@ -23,22 +23,11 @@ ratio and offers I<*very*> fast decompression. Your executables suffer
 no memory overhead or other drawbacks for most of the formats supported,
 because of in-place decompression.
 
-While you may use B<UPX> freely for both non-commercial and commercial
-executables (for details see the file LICENSE), we would highly
-appreciate if you credit B<UPX> and ourselves in the documentation,
-possibly including a reference to the B<UPX> home page. Thanks.
-
-[ Using B<UPX> in non-OpenSource applications without proper credits
-is considered not politically correct ;-) ]
-
 
 
 =head1 DISCLAIMER
 
-B<UPX> comes with ABSOLUTELY NO WARRANTY; for details see the file LICENSE.
-
-This is the first production quality release, and we plan that future 1.xx
-releases will be backward compatible with this version.
+B<UPX> comes with ABSOLUTELY NO WARRANTY; for details see the file COPYING.
 
 Please report all problems or suggestions to the authors. Thanks.
 
@@ -59,50 +48,34 @@ Use B<UPX> on trusted files only!
 
 B<UPX> is a versatile executable packer with the following features:
 
-  - excellent compression ratio: compresses better than zip/gzip,
+  - secure: as UPX is documented Open Source since many years any relevant
+      Security/Antivirus software is able to peek inside UPX compressed
+      apps to verify them
+
+  - excellent compression ratio: typically compresses better than Zip,
       use UPX to decrease the size of your distribution !
 
-  - very fast decompression: about 10 MiB/sec on an ancient Pentium 133,
-      about 200 MiB/sec on an Athlon XP 2000+.
+  - very fast decompression: more than 500 MB/sec on any reasonably modern
+      machine
 
   - no memory overhead for your compressed executables for most of the
-      supported formats
+      supported formats because of in-place decompression
 
-  - safe: you can list, test and unpack your executables
+  - safe: you can list, test and unpack your executables.
       Also, a checksum of both the compressed and uncompressed file is
       maintained internally.
 
-  - universal: UPX can pack a number of executable formats:
-      * atari/tos
-      * bvmlinuz/386    [bootable Linux kernel]
-      * djgpp2/coff
-      * dos/com
-      * dos/exe
-      * dos/sys
-      * linux/386
-      * linux/elf386
-      * linux/sh386
-      * ps1/exe
-      * rtm32/pe
-      * tmt/adam
-      * vmlinuz/386     [bootable Linux kernel]
-      * vmlinux/386
-      * watcom/le (supporting DOS4G, PMODE/W, DOS32a and CauseWay)
-      * win32/pe (exe and dll)
-      * win64/pe (exe and dll)
-      * arm/pe (exe and dll)
-      * linux/elfamd64
-      * linux/elfppc32
-      * mach/elfppc32
+  - universal: UPX can pack a number of executable formats, including
+      Windows programs and DLLs, macOS apps and Linux executables
 
   - portable: UPX is written in portable endian-neutral C++
 
   - extendable: because of the class layout it's very easy to support
       new executable formats or add new compression algorithms
 
-  - free: UPX can be distributed and used freely. And from version 0.99
-      the full source code of UPX is released under the GNU General Public
-      License (GPL) !
+  - free: UPX is distributed with full source code under the GNU General
+      Public License v2+, with special exceptions granting the free usage
+      for commercial programs
 
 You probably understand now why we call B<UPX> the "I<ultimate>"
 executable packer.
@@ -157,7 +130,65 @@ compress and then decompress your program a first time - any further
 compress-decompress steps should then yield byte-identical results
 as compared to the first decompressed version.]
 
-[ ...to be written... - type `B<upx --help>' for now ]
+B<-k>: keep backup files
+
+B<-o file>: write output to file
+
+B<-v>: be verbose
+
+B<-i>: info mode
+
+B<-f>: force compression of suspicious files
+
+B<--force-overwrite>: force overwrite of output files
+
+B<--link>: preserve hard links (Unix only) [USE WITH CARE]
+
+B<--no-link>: do not preserve hard links but rename files [default]
+
+B<--no-mode>: do not preserve file mode (aka permissions)
+
+B<--no-owner>: do not preserve file ownership
+
+B<--no-time>: do not preserve file timestamp
+
+B<--no-color>, B<--mono>, B<--color>, B<--no-progress>: change the look of
+the terminal output
+
+B<--no-env>: ignore the B<UPX> environment variable
+
+B<--fileinfo>: show parameters of an already-compressed file
+
+B<--lzma>: try LZMA [slower but tighter than NRV]
+
+B<--no-lzma>: do not use LZMA compression
+
+B<--no-zstd>: do not use Zstandard with B<--brute> and B<--all-methods>
+
+B<--no-misa77>: do not use misa77 with B<--brute> and B<--all-methods>
+
+B<--zstd>: use Zstandard [linux/amd64, linux/arm64 and win64/pe only;
+decompresses much faster than LZMA, compresses better than NRV; other
+formats warn and use NRV]
+
+B<--misa77>: use misa77 [linux/amd64, linux/arm64 and win64/pe only;
+decompresses faster than Zstandard; other formats warn and use NRV]
+
+B<--brute>: try all available compression methods & filters [slow]
+
+B<--ultra-brute>: try even more compression variants [very slow]
+
+B<--all-methods>: compress the program several times, using all available
+compression methods
+
+B<--all-filters>: compress the program several times, using all available
+preprocessing filters
+
+Overlay handling options: B<--overlay=copy>, B<--overlay=strip>,
+B<--overlay=skip>. See the L/"OVERLAY HANDLING OPTIONS"> section below.
+
+Options that are specific to a single executable format are documented in
+the L/"NOTES FOR THE SUPPORTED EXECUTABLE FORMATS"> section below.
 
 
 
@@ -197,7 +228,26 @@ Quick info for achieving the best compression ratio:
 
 =item *
 
-Try B<upx --brute myfile.exe> or even B<upx --ultra-brute myfile.exe>.
+Try B<upx --brute --no-lzma myfile.exe> or even
+B<upx --ultra-brute --no-lzma myfile.exe>.
+
+=item *
+
+The option B<--lzma> enables LZMA compression, which compresses better but
+is *significantly slower* at decompression. You probably do not want
+to use it for large files.
+
+(Note that B<--lzma> is automatically enabled by B<--all-methods> and
+B<--brute>, use B<--no-lzma> to override.)
+
+=item *
+
+For linux/amd64, linux/arm64 and win64/pe executables, shared libraries and DLLs there's B<--zstd>,
+which compresses better than NRV and decompresses much faster than LZMA.
+For large programs it even starts them faster than NRV.
+See the L/"NOTES FOR LINUX [general]"> and L/"NOTES FOR WIN32/PE"> sections below.
+B<--misa77>, for the same files, usually compresses a little better than
+B<--zstd> and decompresses faster.
 
 =item *
 
@@ -221,7 +271,7 @@ it would be better to use resource sections).
 B<UPX> handles overlays like many other executable packers do: it simply
 copies the overlay after the compressed image. This works with some
 files, but doesn't work with others, depending on how an application
-actually accesses this overlayed data.
+actually accesses this overlaid data.
 
   --overlay=copy    Copy any extra data attached to the file. [DEFAULT]
 
@@ -233,7 +283,7 @@ actually accesses this overlayed data.
 
 
 
-=head1 ENVIRONMENT
+=head1 ENVIRONMENT VARIABLE
 
 The environment variable B<UPX> can hold a set of default
 options for B<UPX>. These options are interpreted first and
@@ -263,7 +313,7 @@ This is the executable format used by the Atari ST/TT, a Motorola 68000
 based personal computer which was popular in the late '80s. Support
 of this format is only because of nostalgic feelings of one of
 the authors and serves no practical purpose :-).
-See http://www.freemint.de for more info.
+See https://freemint.github.io for more info.
 
 Packed programs will be byte-identical to the original after uncompression.
 All debug information will be stripped, though.
@@ -519,6 +569,43 @@ General notes:
     been modified after compression.
     Running `strace -o strace.log compressed_file' will tell you more.
 
+Zstandard compression (linux/amd64 and linux/arm64 only)
+
+  For amd64 and arm64 ELF executables and shared libraries, --zstd selects
+  Zstandard; other formats refuse it. --brute and --all-methods try it
+  too and keep the method with the smallest file, counting the size of
+  its decompressor. As LZMA usually wins there, use --brute --no-lzma
+  to choose between zstd and NRV only.
+
+  Compared to NRV, files are a few percent smaller, and compared to
+  LZMA, they are about 15% larger. Decompression at program start is
+  several times faster than LZMA (measured on amd64). For files larger
+  than 512 KiB UPX links a fast zstd decompressor, which starts such
+  programs even faster than NRV but adds about 6 KiB to the compressed
+  file; smaller files, and files packed with --small, get a compact
+  one instead.
+
+  Compression levels -1 .. -9 and --best map to the zstd
+  levels 1, 3, 5, 7, 9, 12, 15, 18, 19 and 22.
+
+misa77 compression (linux/amd64 and linux/arm64 only)
+
+  For the same files, --misa77 selects misa77, and --brute and
+  --all-methods try it too. On amd64, bash and python3 packed with
+  misa77 were about 3-5% smaller than with zstd and started about 10%
+  faster. The choice of decompressor is as for --zstd: files larger
+  than 512 KiB get a fast one, which adds about 3-6 KiB to the
+  compressed file; smaller files, and files packed with --small, get a
+  compact one.
+
+  The decompressor needs work memory of about 3 times the size of a
+  block of the program, up to 808 KiB for blocks of 256 KiB and more,
+  which it maps while it decompresses each block and unmaps before the
+  program runs.
+
+  Compression levels -1 .. -6 use misa77 level 11, -7 and -8 level 12,
+  -9 and --best level 13.
+
 
 
 =head2 NOTES FOR LINUX/ELF386
@@ -686,7 +773,7 @@ Extra options available for this executable format:
 =head2 NOTES FOR PS1/EXE
 
 This is the executable format used by the Sony PlayStation (PSone),
-a Mips R3000 based gaming console which is popular since the late '90s.
+a MIPS R3000 based gaming console which is popular since the late '90s.
 Support of this format is very similar to the Atari one, because of
 nostalgic feelings of one of the authors.
 
@@ -827,6 +914,33 @@ Extra options available for this executable format:
 The PE support in B<UPX> is quite stable now, but probably there are
 still some incompatibilities with some files.
 
+Normally, unpacking rebuilds parts of a PE file, so the result may not
+be byte-identical to the original. Use B<--exact> when compressing if
+every byte needs to be restored. Retaining the original representation
+can increase the packed size; this information is compressed along with
+the program data. Older versions of B<UPX> reject PE files packed with
+B<--exact> rather than unpacking them without the byte-identity guarantee.
+Relocation stripping is incompatible with exact mode.
+
+For win64/pe (amd64 and arm64) EXEs and DLLs, B<--zstd> selects
+Zstandard, as described in the Linux notes: small files and B<--small> get
+a compact decompressor, files over 512 KiB a fast one, and B<--brute> and
+B<--all-methods> try it too. The decompressor is stored uncompressed in
+PE files, so the fast one adds about 14 KiB (amd64) or 11 KiB (arm64).
+
+B<--misa77> selects misa77, which decompresses faster than Zstandard and
+compresses about as well. The choice of decompressor is as for B<--zstd>:
+the compact one adds about 4 KiB, the fast one about 12 KiB, and
+B<--brute> and B<--all-methods> try misa77 too. Its decompressor needs up
+to 808 KiB of work memory, which B<UPX> reserves in the virtual size of
+the packed file's second section: this takes no space in the file, but
+adds to the size of the program in memory. Compression levels -1 .. -6
+use misa77 level 11, -7 and -8 level 12, -9 and B<--best> level 13.
+
+Exact mode does not currently support EFI or WinCE ARM images, PE files
+without raw-backed sections, overlapping raw or virtual section data, or
+raw data extending beyond the aligned virtual end of the last section.
+
 Because of the way B<UPX> (and other packers for this format) works, you
 can see increased memory usage of your compressed files because the whole
 program is loaded into memory at startup.
@@ -939,28 +1053,26 @@ Please report all bugs immediately to the authors.
 
  John F. Reiser <jreiser@BitWagon.com>
 
- Jens Medoch <jssg@users.sourceforge.net>
-
 
 
 =head1 COPYRIGHT
 
-Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
+Copyright (C) 1996-2026 Markus Franz Xaver Johannes Oberhumer
 
-Copyright (C) 1996-2021 Laszlo Molnar
+Copyright (C) 1996-2026 Laszlo Molnar
 
-Copyright (C) 2000-2021 John F. Reiser
+Copyright (C) 2000-2026 John F. Reiser
 
-Copyright (C) 2002-2021 Jens Medoch
-
-This program may be used freely, and you are welcome to
-redistribute it under certain conditions.
+B<UPX> is distributed with full source code under the terms of the
+GNU General Public License v2+; either under the pure GPLv2+ (see
+the file COPYING), or (at your option) under the GPLv+2 with special
+exceptions and restrictions granting the free usage for all binaries
+including commercial programs (see the file LICENSE).
 
 This program is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-B<UPX License Agreement> for more details.
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-You should have received a copy of the UPX License Agreement along
-with this program; see the file LICENSE. If not, visit the UPX home page.
-
+You should have received a copy of the UPX License Agreements along
+with this program; see the files COPYING and LICENSE. If not,
+visit the UPX home page.

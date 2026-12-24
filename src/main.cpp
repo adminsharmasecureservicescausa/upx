@@ -1,9 +1,9 @@
-/* main.cpp --
+/* main.cpp -- main entry
 
    This file is part of the UPX executable compressor.
 
-   Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-   Copyright (C) 1996-2021 Laszlo Molnar
+   Copyright (C) Markus Franz Xaver Johannes Oberhumer
+   Copyright (C) Laszlo Molnar
    All Rights Reserved.
 
    UPX and the UCL library are free software; you can redistribute them
@@ -25,59 +25,28 @@
    <markus@oberhumer.com>               <ezerotven+github@gmail.com>
  */
 
+// main entry, mostly boring stuff; see work.cpp for actual action
+
+#define WANT_WINDOWS_LEAN_H 1
 #include "conf.h"
-#include "compress.h"
-#include "file.h"
-#include "packer.h"
-#include "p_elf.h"
+#include "packer.h"            // Packer::isValidCompressionMethod()
+#include "p_elf.h"             // ELFOSABI_xxx
+#include "compress/compress.h" // upx_ucl_init()
+#include "util/membuffer.h"
 
 /*************************************************************************
 // options
 **************************************************************************/
 
-void options_t::reset() {
-    options_t *o = this;
-    mem_clear(o, sizeof(*o));
-    o->crp.reset();
-
-    o->cmd = CMD_NONE;
-    o->method = M_NONE;
-    o->level = -1;
-    o->filter = FT_NONE;
-
-    o->backup = -1;
-    o->overlay = -1;
-    o->preserve_mode = true;
-    o->preserve_ownership = true;
-    o->preserve_timestamp = true;
-
-    o->console = CON_FILE;
-#if (ACC_OS_DOS32) && defined(__DJGPP__)
-    o->console = CON_INIT;
-#elif (USE_SCREEN_WIN32)
-    o->console = CON_INIT;
-#elif 1 && defined(__linux__)
-    o->console = CON_INIT;
+#ifndef OPTIONS_VAR
+// historical note: "UPX_OPTIONS" would be a better name, but back in the old
+// days environment variables used to be short; and we cannot change that now
+// because of backward compatibility issues
+#define OPTIONS_VAR "UPX"
 #endif
-    o->verbose = 2;
 
-    o->win32_pe.compress_exports = 1;
-    o->win32_pe.compress_icons = 2;
-    o->win32_pe.compress_resources = -1;
-    for (unsigned i = 0; i < TABLESIZE(o->win32_pe.compress_rt); i++)
-        o->win32_pe.compress_rt[i] = -1;
-    o->win32_pe.compress_rt[24] = false; // 24 == RT_MANIFEST
-    o->win32_pe.strip_relocs = -1;
-    o->win32_pe.keep_resource = "";
-}
-
-static options_t global_options;
-options_t *opt = &global_options;
-
-static int done_output_name = 0;
-
-const char *argv0 = "";
-const char *progname = "";
+static const char *argv0 = "";
+const char *progname = "upx";
 
 static acc_getopt_t mfx_getopt;
 #define mfx_optarg mfx_getopt.optarg
@@ -100,12 +69,9 @@ static void handle_opterr(acc_getopt_p g, const char *f, void *v) {
 static int exit_code = EXIT_OK;
 
 #if (WITH_GUI)
-__acc_static_noinline void do_exit(void) { throw exit_code; }
+static noreturn void do_exit() { throw exit_code; }
 #else
-#if defined(__GNUC__)
-static void do_exit(void) __attribute__((__noreturn__));
-#endif
-static void do_exit(void) {
+static noreturn void do_exit() {
     static bool in_exit = false;
 
     if (in_exit)
@@ -123,8 +89,9 @@ static void do_exit(void) {
 static bool set_eec(int ec, int *eec) {
     if (ec == EXIT_FATAL) {
         *eec = EXIT_ERROR;
-        return 1;
-    } else if (ec < 0 || ec == EXIT_ERROR) {
+        return true;
+    }
+    if (ec < 0 || ec == EXIT_ERROR) {
         *eec = EXIT_ERROR;
     } else if (ec == EXIT_WARN) {
         if (!opt->ignorewarn)
@@ -135,51 +102,50 @@ static bool set_eec(int ec, int *eec) {
     } else {
         assert(0);
     }
-    return 0;
+    return false;
 }
 
-bool set_exit_code(int ec) { return set_eec(ec, &exit_code); }
+bool main_set_exit_code(int ec) { return set_eec(ec, &exit_code); }
 
-static void e_exit(int ec) {
-    (void) set_exit_code(ec);
+static noreturn void e_exit(int ec) {
+    if (opt->debug.getopt_throw_instead_of_exit)
+        throw ec;
+    (void) main_set_exit_code(ec);
     do_exit();
 }
 
-static void e_usage(void) {
+static noreturn void e_usage() {
+    if (opt->debug.getopt_throw_instead_of_exit)
+        throw EXIT_USAGE;
     show_usage();
     e_exit(EXIT_USAGE);
 }
 
-#if 0  // UNUSED
-static void e_memory(void)
-{
-    show_head();
-    fflush(con_term);
-    fprintf(stderr,"%s: out of memory\n", argv0);
-    e_exit(EXIT_MEMORY);
-}
-#endif // UNUSED
-
-static void e_method(int m, int l) {
+static noreturn void e_method(int m, int l) {
     fflush(con_term);
     fprintf(stderr, "%s: illegal method option -- %d/%d\n", argv0, m, l);
     e_usage();
 }
 
-static void e_optarg(const char *n) {
+static noreturn void e_optarg(const char *n) {
     fflush(con_term);
     fprintf(stderr, "%s: invalid argument in option '%s'\n", argv0, n);
     e_exit(EXIT_USAGE);
 }
 
-static void e_optval(const char *n) {
+static noreturn void e_optval(const char *n) {
     fflush(con_term);
     fprintf(stderr, "%s: invalid value for option '%s'\n", argv0, n);
     e_exit(EXIT_USAGE);
 }
 
+static noreturn void e_help() {
+    show_help(0);
+    e_exit(EXIT_USAGE);
+}
+
 #if defined(OPTIONS_VAR)
-static void e_envopt(const char *n) {
+static noreturn void e_envopt(const char *n) {
     fflush(con_term);
     if (n)
         fprintf(stderr, "%s: invalid string '%s' in environment variable '%s'\n", argv0, n,
@@ -190,27 +156,18 @@ static void e_envopt(const char *n) {
 }
 #endif /* defined(OPTIONS_VAR) */
 
-#if 0  // UNUSED
-static void __acc_cdecl_sighandler e_sighandler(int signum)
-{
-    UNUSED(signum);
-    e_exit(EXIT_FATAL);
-}
-#endif // UNUSED
-
 /*************************************************************************
 // check options
 **************************************************************************/
 
 static void check_not_both(bool e1, bool e2, const char *c1, const char *c2) {
     if (e1 && e2) {
-        fprintf(stderr, "%s: ", argv0);
-        fprintf(stderr, "cannot use both '%s' and '%s'\n", c1, c2);
+        fprintf(stderr, "%s: cannot use both '%s' and '%s'\n", argv0, c1, c2);
         e_usage();
     }
 }
 
-static void check_options(int i, int argc) {
+static noinline void check_and_update_options(int i, int argc) {
     assert(i <= argc);
 
     if (opt->cmd != CMD_COMPRESS) {
@@ -229,6 +186,7 @@ static void check_options(int i, int argc) {
         opt->overlay = opt->COPY_OVERLAY;
 
     check_not_both(opt->exact, opt->overlay == opt->STRIP_OVERLAY, "--exact", "--overlay=strip");
+    check_not_both(opt->exact, opt->win32_pe.strip_relocs > 0, "--exact", "--strip-relocs");
 
     // set default backup option
     if (opt->backup < 0)
@@ -248,19 +206,24 @@ static void check_options(int i, int argc) {
             e_usage();
         }
     }
+    check_not_both(opt->force_overwrite, opt->preserve_link, "--force-overwrite", "--link");
+    check_not_both(opt->to_stdout, opt->preserve_link, "--stdout", "--link");
+
+#if defined(__unix__)
+    static_assert(HAVE_LSTAT);
+#else
+    // preserve_link is currently silently ignored on non-Unix platforms
+    // (we may revisit this decision later if there is some actual use-case)
+    opt->preserve_link = false;
+#endif
 }
 
 /*************************************************************************
 // misc
 **************************************************************************/
 
-static void e_help(void) {
-    show_help();
-    e_exit(EXIT_USAGE);
-}
-
 static void set_term(FILE *f) {
-    if (f)
+    if (f != nullptr)
         con_term = f;
     else
         con_term = acc_isatty(STDIN_FILENO) ? stderr : stdout;
@@ -271,7 +234,7 @@ static void set_cmd(int cmd) {
         opt->cmd = cmd;
 }
 
-static bool set_method(int m, int l) {
+static noinline bool set_method(int m, int l) {
     if (m > 0) {
         if (!Packer::isValidCompressionMethod(m))
             return false;
@@ -285,9 +248,9 @@ static bool set_method(int m, int l) {
     return true;
 }
 
-static void set_output_name(const char *n, bool allow_m) {
+static noinline void set_output_name(const char *n, bool allow_m) {
 #if 1
-    if (done_output_name > 0) {
+    if (opt->output_name) {
         fprintf(stderr, "%s: option '-o' more than once given\n", argv0);
         e_usage();
     }
@@ -301,14 +264,14 @@ static void set_output_name(const char *n, bool allow_m) {
         e_usage();
     }
     opt->output_name = n;
-    done_output_name++;
 }
 
 /*************************************************************************
 // get options
 **************************************************************************/
 
-static char *prepare_shortopts(char *buf, const char *n, const struct mfx_option *longopts) {
+static noinline char *prepare_shortopts(char *buf, const char *n,
+                                        const struct mfx_option *longopts) {
     char *o = buf;
 
     for (; n && *n; n++)
@@ -325,9 +288,8 @@ static char *prepare_shortopts(char *buf, const char *n, const struct mfx_option
 #endif
 #if 0
         static char vopts[1024];
-        if (v > 0 && v < 1024)
-        {
-            if (vopts[v] && strchr(buf,v) == nullptr)
+        if (v > 0 && v < 1024) {
+            if (vopts[v] && strchr(buf, v) == nullptr)
                 printf("warning: duplicate option %d ('%c')!\n", v, v & 127);
             vopts[v] = 1;
         }
@@ -347,11 +309,11 @@ static char *prepare_shortopts(char *buf, const char *n, const struct mfx_option
 }
 
 template <class T>
-static int getoptvar(T *var, const T min_value, const T max_value, const char *arg_fatal) {
+static noinline int getoptvar(T *var, const T min_value, const T max_value, const char *arg_fatal) {
     const char *p = mfx_optarg;
-    char *endptr;
+    char *endptr = nullptr;
     int r = 0;
-    long n;
+    long long n;
     T v;
 
     if (!p || !p[0]) {
@@ -361,18 +323,14 @@ static int getoptvar(T *var, const T min_value, const T max_value, const char *a
     // avoid interpretation as octal value
     while (p[0] == '0' && isdigit(p[1]))
         p++;
-    n = strtol(p, &endptr, 0);
+    n = strtoll(p, &endptr, 0);
     if (*endptr != '\0') {
         r = -2;
         goto error;
     }
     v = (T) n;
-    if (v < min_value) {
+    if ((long long) v != n || v < min_value || v > max_value) {
         r = -3;
-        goto error;
-    }
-    if (v > max_value) {
-        r = -4;
         goto error;
     }
     *var = v;
@@ -385,21 +343,20 @@ done:
 }
 
 template <class T, T default_value, T min_value, T max_value>
-static int getoptvar(OptVar<T, default_value, min_value, max_value> *var, const char *arg_fatal) {
+static int getoptvar(upx::OptVar<T, default_value, min_value, max_value> *var,
+                     const char *arg_fatal) {
     T v = default_value;
-    int r = getoptvar(&v, min_value, max_value, arg_fatal);
+    const int r = getoptvar(&v, min_value, max_value, arg_fatal);
     if (r == 0)
         *var = v;
     return r;
 }
 
-static int do_option(int optc, const char *arg) {
-    int i = 0;
-
+static noinline int do_option(int optc, const char *arg) {
     switch (optc) {
 #if 0
     // FIXME: to_stdout doesn't work because of console code mess
-    //case 'c':
+    // case 'c':
     case 517:
         opt->to_stdout = true;
         break;
@@ -413,8 +370,15 @@ static int do_option(int optc, const char *arg) {
     case 'f':
         opt->force++;
         break;
+    case 'F':
+    case 529:
+        opt->force_overwrite = true;
+        break;
     case 909:
         set_cmd(CMD_FILEINFO);
+        break;
+    case 910:
+        set_cmd(CMD_SYSINFO);
         break;
     case 'h':
     case 'H':
@@ -422,6 +386,8 @@ static int do_option(int optc, const char *arg) {
         set_cmd(CMD_HELP);
         break;
     case 'h' + 256:
+    case 996:
+    case 997:
 #if 1
         if (!acc_isatty(STDOUT_FILENO)) {
             /* according to GNU standards */
@@ -429,7 +395,7 @@ static int do_option(int optc, const char *arg) {
             opt->console = CON_FILE;
         }
 #endif
-        show_help(1);
+        show_help(optc == 996 ? 1 : (optc == 997 ? 3 : 2));
         e_exit(EXIT_OK);
         break;
     case 'i':
@@ -457,10 +423,11 @@ static int do_option(int optc, const char *arg) {
         set_cmd(CMD_VERSION);
         break;
     case 'V' + 256:
+    case 998:
         /* according to GNU standards */
         set_term(stdout);
         opt->console = CON_FILE;
-        show_version(0);
+        show_version(optc == 998 ? true : false);
         e_exit(EXIT_OK);
         break;
 
@@ -482,13 +449,13 @@ static int do_option(int optc, const char *arg) {
         break;
     case 721:
         opt->method_lzma_seen = true;
-        opt->all_methods_use_lzma = true;
+        opt->all_methods_use_lzma = 1;
         if (!set_method(M_LZMA, -1))
             e_method(M_LZMA, opt->level);
         break;
     case 722:
         opt->method_lzma_seen = false;
-        opt->all_methods_use_lzma = false;
+        opt->all_methods_use_lzma = -1; // explicitly disabled
         if (M_IS_LZMA(opt->method))
             opt->method = -1;
         break;
@@ -497,6 +464,26 @@ static int do_option(int optc, const char *arg) {
         break;
     case 724:
         opt->prefer_ucl = true;
+        break;
+    case 725:
+        opt->all_methods_no_zstd = false;
+        if (!set_method(M_ZSTD, -1))
+            e_method(M_ZSTD, opt->level);
+        break;
+    case 726:
+        opt->all_methods_no_misa77 = false;
+        if (!set_method(M_MISA77, -1))
+            e_method(M_MISA77, opt->level);
+        break;
+    case 727: // --no-zstd, like --no-lzma
+        opt->all_methods_no_zstd = true;
+        if (M_IS_ZSTD(opt->method))
+            opt->method = -1;
+        break;
+    case 728: // --no-misa77, like --no-lzma
+        opt->all_methods_no_misa77 = true;
+        if (M_IS_MISA77(opt->method))
+            opt->method = -1;
         break;
 
     // compression level
@@ -516,9 +503,10 @@ static int do_option(int optc, const char *arg) {
     case 902: // --ultra-brute
         opt->ultra_brute = true;
         /* fallthrough */
-    case 901: // --brute
+    case 901: // --brute, much like --all-methods --all-filters --best
         opt->all_methods = true;
-        opt->all_methods_use_lzma = true;
+        if (opt->all_methods_use_lzma != -1)
+            opt->all_methods_use_lzma = 1;
         opt->method = -1;
         opt->all_filters = true;
         opt->filter = -1;
@@ -548,16 +536,11 @@ static int do_option(int optc, const char *arg) {
     case 545:
         opt->debug.disable_random_id = true;
         break;
-
-    // mp (meta)
-    case 501:
-        getoptvar(&opt->mp_compress_task, 1, 999999, arg);
+    case 546:
+        opt->debug.use_random_method = true;
         break;
-    case 502:
-        opt->mp_query_format = true;
-        break;
-    case 503:
-        opt->mp_query_num_tasks = true;
+    case 547:
+        opt->debug.use_random_filter = true;
         break;
 
     // misc
@@ -575,6 +558,14 @@ static int do_option(int optc, const char *arg) {
         break;
     case 519:
         opt->no_env = true;
+        break;
+    case 530:
+        // NOTE: only use "preserve_link" if you really need it, e.g. it can fail
+        //   with ETXTBSY and other unexpected errors; renaming files is much safer
+        opt->preserve_link = true;
+        break;
+    case 531:
+        opt->preserve_link = false;
         break;
     case 526:
         opt->preserve_mode = false;
@@ -600,19 +591,20 @@ static int do_option(int optc, const char *arg) {
         opt->all_filters = false;
         opt->no_filter = true;
         break;
-    case 523: // --all-filters
+    case 523: // --all-filters, also see --brute above
         opt->all_filters = true;
         opt->filter = -1;
         break;
-    case 524: // --all-methods
+    case 524: // --all-methods, also see --brute above
         opt->all_methods = true;
-        opt->all_methods_use_lzma = true;
+        if (opt->all_methods_use_lzma != -1)
+            opt->all_methods_use_lzma = 1;
         opt->method = -1;
         break;
     case 525: // --exact
         opt->exact = true;
         break;
-    // compression runtime parameters
+    // CRP - Compression Runtime Parameters (undocumented and subject to change)
     case 801:
         getoptvar(&opt->crp.crp_ucl.c_flags, 0, 3, arg);
         break;
@@ -663,7 +655,7 @@ static int do_option(int optc, const char *arg) {
         opt->backup = 1;
         break;
     case 541:
-        if (opt->backup != 1) // do not overide '--backup'
+        if (opt->backup != 1) // do not override '--backup'
             opt->backup = 0;
         break;
     // overlay
@@ -689,71 +681,44 @@ static int do_option(int optc, const char *arg) {
     // CPU
     case 560:
         if (mfx_optarg && strcmp(mfx_optarg, "8086") == 0)
-            opt->cpu = opt->CPU_8086;
+            opt->cpu_x86 = opt->CPU_8086;
         else if (mfx_optarg && strcmp(mfx_optarg, "386") == 0)
-            opt->cpu = opt->CPU_386;
+            opt->cpu_x86 = opt->CPU_386;
         else if (mfx_optarg && strcmp(mfx_optarg, "486") == 0)
-            opt->cpu = opt->CPU_486;
+            opt->cpu_x86 = opt->CPU_486;
         else
             e_optarg(arg);
         break;
     case 561:
-        opt->cpu = opt->CPU_8086;
+        opt->cpu_x86 = opt->CPU_8086;
         break;
     case 563:
-        opt->cpu = opt->CPU_386;
+        opt->cpu_x86 = opt->CPU_386;
         break;
     case 564:
-        opt->cpu = opt->CPU_486;
+        opt->cpu_x86 = opt->CPU_486;
         break;
-    //
+
+    // atari/tos
+    case 650:
+        opt->atari_tos.split_segments = true;
+        break;
+    // darwin/macho
+    case 690:
+        opt->darwin_macho.force_macos = true;
+        break;
+    // dos/exe
     case 600:
         opt->dos_exe.force_stub = true;
         break;
     case 601:
         opt->dos_exe.no_reloc = true;
         break;
+    // djgpp2/coff
     case 610:
         opt->djgpp2_coff.coff = true;
         break;
-    case 620:
-        opt->watcom_le.le = true;
-        break;
-    case 630:
-        opt->win32_pe.compress_exports = 1;
-        if (mfx_optarg && mfx_optarg[0])
-            getoptvar(&opt->win32_pe.compress_exports, 0, 1, arg);
-        // printf("compress_exports: %d\n", opt->win32_pe.compress_exports);
-        break;
-    case 631:
-        opt->win32_pe.compress_icons = 1;
-        if (mfx_optarg && mfx_optarg[0])
-            getoptvar(&opt->win32_pe.compress_icons, 0, 3, arg);
-        // printf("compress_icons: %d\n", opt->win32_pe.compress_icons);
-        break;
-    case 632:
-        opt->win32_pe.compress_resources = 1;
-        if (mfx_optarg && mfx_optarg[0])
-            getoptvar(&opt->win32_pe.compress_resources, 0, 1, arg);
-        // printf("compress_resources: %d\n", opt->win32_pe.compress_resources);
-        break;
-    case 633:
-        // opt->win32_pe.strip_loadconf - OBSOLETE - IGNORED
-        break;
-    case 634:
-        opt->win32_pe.strip_relocs = 1;
-        if (mfx_optarg && mfx_optarg[0])
-            getoptvar(&opt->win32_pe.strip_relocs, 0, 1, arg);
-        // printf("strip_relocs: %d\n", opt->win32_pe.strip_relocs);
-        break;
-    case 635:
-        if (!mfx_optarg || !mfx_optarg[0])
-            e_optarg(arg);
-        opt->win32_pe.keep_resource = mfx_optarg;
-        break;
-    case 650:
-        opt->atari_tos.split_segments = true;
-        break;
+    // o_unix
     case 660:
         getoptvar(&opt->o_unix.blocksize, 8192u, ~0u, arg);
         break;
@@ -781,6 +746,25 @@ static int do_option(int optc, const char *arg) {
     case 669: // OpenBSD
         opt->o_unix.osabi0 = Elf32_Ehdr::ELFOSABI_OPENBSD;
         break;
+    case 674:
+        opt->o_unix.unmap_all_pages = true; // val ?
+        break;
+    case 675:
+        opt->o_unix.preserve_build_id = true;
+        break;
+    case 676:
+        opt->o_unix.android_shlib = true;
+        break;
+    case 677:
+        opt->o_unix.force_pie = true;
+        break;
+    case 678:
+        opt->o_unix.android_old = true;
+        break;
+    case 679:
+        opt->o_unix.catch_sigsegv = true;
+        break;
+    // ps1/exe
     case 670:
         opt->ps1_exe.boot_only = true;
         break;
@@ -794,18 +778,51 @@ static int do_option(int optc, const char *arg) {
     case 673:
         opt->ps1_exe.do_8mib = false;
         break;
-    case 674:
-        opt->o_unix.unmap_all_pages = true; // val ?
+    // watcom/le
+    case 620:
+        opt->watcom_le.le = true;
         break;
-    case 675:
-        opt->o_unix.preserve_build_id = true;
+    // win32/pe
+    case 630:
+        opt->win32_pe.compress_exports = 1;
+        if (mfx_optarg && mfx_optarg[0])
+            getoptvar(&opt->win32_pe.compress_exports, 0, 1, arg);
+        // printf("compress_exports: %d\n", opt->win32_pe.compress_exports);
         break;
-    case 676:
-        opt->o_unix.android_shlib = true;
+    case 631:
+        opt->win32_pe.compress_icons = 1;
+        if (mfx_optarg && mfx_optarg[0])
+            getoptvar(&opt->win32_pe.compress_icons, 0, 3, arg);
+        // printf("compress_icons: %d\n", opt->win32_pe.compress_icons);
         break;
-    case 677:
-        opt->o_unix.force_pie = true;
+    case 632:
+        opt->win32_pe.compress_resources = 1;
+        if (mfx_optarg && mfx_optarg[0]) {
+            int value = 0;
+            getoptvar(&value, 0, 1, arg);
+            opt->win32_pe.compress_resources = bool(value);
+        }
+        // printf("compress_resources: %d\n", opt->win32_pe.compress_resources);
         break;
+    case 633:
+        // opt->win32_pe.strip_loadconf - OBSOLETE - IGNORED
+        break;
+    case 634:
+        opt->win32_pe.strip_relocs = 1;
+        if (mfx_optarg && mfx_optarg[0])
+            getoptvar(&opt->win32_pe.strip_relocs, 0, 1, arg);
+        // printf("strip_relocs: %d\n", opt->win32_pe.strip_relocs);
+        break;
+    case 635:
+        if (!mfx_optarg || !mfx_optarg[0])
+            e_optarg(arg);
+        opt->win32_pe.keep_resource = mfx_optarg;
+        break;
+
+#if !defined(DOCTEST_CONFIG_DISABLE)
+    case 999: // [doctest] --dt-XXX option; ignored here, see upx_doctest_check()
+        break;
+#endif
 
     case '\0':
         return -1;
@@ -816,18 +833,17 @@ static int do_option(int optc, const char *arg) {
         return -3;
     }
 
-    UNUSED(i);
     return 0;
 }
 
-static int get_options(int argc, char **argv) {
+int main_get_options(int argc, char **argv) {
     constexpr int *N = nullptr;
 
     static const struct mfx_option longopts[] = {
         // commands
         {"best", 0x10, N, 900},        // compress best
         {"brute", 0x10, N, 901},       // compress best, brute force
-        {"ultra-brute", 0x10, N, 902}, // compress best, brute force
+        {"ultra-brute", 0x10, N, 902}, // compress best, ultra-brute force
         {"decompress", 0, N, 'd'},     // decompress
         {"fast", 0x10, N, '1'},        // compress faster
         {"fileinfo", 0x10, N, 909},    // display info about file
@@ -835,35 +851,42 @@ static int get_options(int argc, char **argv) {
         {"help", 0, N, 'h' + 256},     // give help
         {"license", 0, N, 'L'},        // display software license
         {"list", 0, N, 'l'},           // list compressed exe
+        {"sysinfo", 0x90, N, 910},     // display system info // undocumented and subject to change
+        {"sys-info", 0x90, N, 910},    // display system info // undocumented and subject to change
         {"test", 0, N, 't'},           // test compressed file integrity
         {"uncompress", 0, N, 'd'},     // decompress
         {"version", 0, N, 'V' + 256},  // display version number
 
         // options
-        {"force", 0, N, 'f'},          // force overwrite of output files
-        {"force-compress", 0, N, 'f'}, //   and compression of suspicious files
-        {"info", 0, N, 'i'},           // info mode
-        {"no-env", 0x10, N, 519},      // no environment var
-        {"no-mode", 0x10, N, 526},     // do not preserve mode (permissions)
-        {"no-owner", 0x10, N, 527},    // do not preserve ownership
-        {"no-progress", 0, N, 516},    // no progress bar
-        {"no-time", 0x10, N, 528},     // do not preserve timestamp
+        {"force", 0, N, 'f'},              // force overwrite of output files
+        {"force-compress", 0, N, 'f'},     //   and compression of suspicious files
+        {"force-overwrite", 0x90, N, 'F'}, // force overwrite of output files
+        {"info", 0, N, 'i'},               // info mode
+        {"link", 0x90, N, 530},            // preserve hard link
+        {"no-env", 0x10, N, 519},          // no environment var
+        {"no-link", 0x90, N, 531},         // do not preserve hard link [default]
+        {"no-mode", 0x10, N, 526},         // do not preserve mode (permissions)
+        {"no-owner", 0x10, N, 527},        // do not preserve ownership
+        {"no-progress", 0, N, 516},        // no progress bar
+        {"no-time", 0x10, N, 528},         // do not preserve timestamp
         {"output", 0x21, N, 'o'},
         {"quiet", 0, N, 'q'},  // quiet mode
         {"silent", 0, N, 'q'}, // quiet mode
 #if 0
-    // FIXME: to_stdout doesn't work because of console code mess
-    {"stdout",           0x10, N, 517},     // write output on standard output
-    {"to-stdout",        0x10, N, 517},     // write output on standard output
+        // FIXME: to_stdout doesn't work because of console code mess
+        {"stdout",           0x10, N, 517},     // write output on standard output
+        {"to-stdout",        0x10, N, 517},     // write output on standard output
 #endif
         {"verbose", 0, N, 'v'}, // verbose mode
 
         // debug options
         {"debug", 0x10, N, 'D'},
-        {"dump-stub-loader", 0x31, N, 544},  // for internal debugging
-        {"fake-stub-version", 0x31, N, 542}, // for internal debugging
-        {"fake-stub-year", 0x31, N, 543},    // for internal debugging
-        {"disable-random-id", 0x10, N, 545}, // for internal debugging
+        {"dump-stub-loader", 0x31, N, 544},        // for internal debugging
+        {"fake-stub-version", 0x31, N, 542},       // for internal debugging
+        {"fake-stub-year", 0x31, N, 543},          // for internal debugging
+        {"disable-random-id", 0x90, N, 545},       // for internal debugging
+        {"debug-use-random-method", 0x90, N, 546}, // for internal debugging / fuzz testing
+        {"debug-use-random-filter", 0x90, N, 547}, // for internal debugging / fuzz testing
 
         // backup options
         {"backup", 0x10, N, 'k'},
@@ -889,11 +912,15 @@ static int get_options(int argc, char **argv) {
         {"color", 0x10, N, 514},
 
         // compression method
-        {"nrv2b", 0x10, N, 702},   // --nrv2b
-        {"nrv2d", 0x10, N, 704},   // --nrv2d
-        {"nrv2e", 0x10, N, 705},   // --nrv2e
-        {"lzma", 0x10, N, 721},    // --lzma
-        {"no-lzma", 0x10, N, 722}, // disable all_methods_use_lzma
+        {"nrv2b", 0x10, N, 702},     // --nrv2b
+        {"nrv2d", 0x10, N, 704},     // --nrv2d
+        {"nrv2e", 0x10, N, 705},     // --nrv2e
+        {"lzma", 0x10, N, 721},      // --lzma
+        {"zstd", 0x10, N, 725},      // --zstd
+        {"misa77", 0x10, N, 726},    // --misa77
+        {"no-lzma", 0x10, N, 722},   // disable all_methods_use_lzma
+        {"no-zstd", 0x10, N, 727},   // --brute and --all-methods skip zstd
+        {"no-misa77", 0x10, N, 728}, // --brute and --all-methods skip misa77
         {"prefer-nrv", 0x10, N, 723},
         {"prefer-ucl", 0x10, N, 724},
         // compression settings
@@ -903,7 +930,7 @@ static int get_options(int argc, char **argv) {
         {"filter", 0x31, N, 521}, // --filter=
         {"no-filter", 0x10, N, 522},
         {"small", 0x10, N, 520},
-        // compression runtime parameters
+        // CRP - Compression Runtime Parameters (undocumented and subject to change)
         {"crp-nrv-cf", 0x31, N, 801},
         {"crp-nrv-sl", 0x31, N, 802},
         {"crp-nrv-hl", 0x31, N, 803},
@@ -926,21 +953,19 @@ static int get_options(int argc, char **argv) {
         {"crp-zlib-ml", 0x31, N, 821},
         {"crp-zlib-wb", 0x31, N, 822},
         {"crp-zlib-st", 0x31, N, 823},
-        // [deprecated - only for compatibility with UPX 2.0x]
-        {"crp-ms", 0x31, N, 807},
 
         // atari/tos
-        {"split-segments", 0x10, N, 650},
+        {"split-segments", 0x90, N, 650},
+        // darwin/macho
+        {"force-macos", 0x90, N, 690}, // undocumented temporary option until we do fix macOS 13+
         // djgpp2/coff
-        {"coff", 0x10, N, 610},          // produce COFF output
-                                         // dos/com
-                                         // dos/exe
-                                         //{"force-stub",             0x10, 0, 600},
-        {"no-reloc", 0x10, N, 601},      // no reloc. record into packer dos/exe
-                                         // dos/sys
-                                         // unix
+        {"coff", 0x90, N, 610}, // produce COFF output
+        // dos/exe
+        //{"force-stub", 0x10, N, 600},
+        {"no-reloc", 0x10, N, 601}, // no reloc. record into packer dos/exe
+        // o_unix
         {"blocksize", 0x31, N, 660},     // --blocksize=
-        {"force-execve", 0x10, N, 661},  // force linux/386 execve format
+        {"force-execve", 0x90, N, 661},  // force linux/386 execve format
         {"is_ptinterp", 0x10, N, 663},   // linux/elf386 PT_INTERP program
         {"use_ptinterp", 0x10, N, 664},  // linux/elf386 PT_INTERP program
         {"make_ptinterp", 0x10, N, 665}, // linux/elf386 PT_INTERP program
@@ -955,27 +980,53 @@ static int get_options(int argc, char **argv) {
         {"unmap-all-pages", 0x10, N, 674}, // linux /proc/self/exe vanishes
         {"preserve-build-id", 0, N, 675},
         {"android-shlib", 0, N, 676},
-        {"force-pie", 0, N, 677},
+        {"force-pie", 0x90, N, 677},
+        {"android-old", 0, N, 678},
+        {"catch-sigsegv", 0, N, 679},
+        // ps1/exe
+        {"boot-only", 0x90, N, 670},
+        {"no-align", 0x90, N, 671},
+        {"8-bit", 0x90, N, 672},
+        {"8mib-ram", 0x90, N, 673},
+        {"8mb-ram", 0x90, N, 673},
         // watcom/le
-        {"le", 0x10, N, 620}, // produce LE output
-                              // win32/pe
+        {"le", 0x90, N, 620}, // produce LE output
+        // win32/pe
         {"compress-exports", 2, N, 630},
         {"compress-icons", 2, N, 631},
         {"compress-resources", 2, N, 632},
         {"strip-loadconf", 0x12, N, 633}, // OBSOLETE - IGNORED
         {"strip-relocs", 0x12, N, 634},
         {"keep-resource", 0x31, N, 635},
-        // ps1/exe
-        {"boot-only", 0x10, N, 670},
-        {"no-align", 0x10, N, 671},
-        {"8-bit", 0x10, N, 672},
-        {"8mib-ram", 0x10, N, 673},
-        {"8mb-ram", 0x10, N, 673},
 
-        // mp (meta) options
-        {"mp-compress-task", 0x31, N, 501},
-        {"mp-query-format", 0x10, N, 502},
-        {"mp-query-num-tasks", 0x10, N, 503},
+#if !defined(DOCTEST_CONFIG_DISABLE) // accept and ignore some doctest --dt-XXX options
+        // [doctest] Query flags - the program quits after them. Available:
+        {"dt-c", 0x10, N, 999},
+        {"dt-count", 0x10, N, 999},
+        {"dt-h", 0x10, N, 999},
+        {"dt-help", 0x10, N, 999},
+        {"dt-lr", 0x10, N, 999},
+        {"dt-list-reporters", 0x10, N, 999},
+        {"dt-ltc", 0x10, N, 999},
+        {"dt-list-test-cases", 0x10, N, 999},
+        {"dt-lts", 0x10, N, 999},
+        {"dt-list-test-suites", 0x10, N, 999},
+        {"dt-v", 0x10, N, 999},
+        {"dt-version", 0x10, N, 999},
+        // [doctest] Bool options - can be used like flags and true is assumed. Available:
+        {"dt-d", 0x12, N, 999},
+        {"dt-duration", 0x12, N, 999},
+        {"dt-e", 0x12, N, 999},
+        {"dt-exit", 0x12, N, 999},
+        {"dt-m", 0x12, N, 999},
+        {"dt-minimal", 0x12, N, 999},
+        {"dt-nt", 0x12, N, 999},
+        {"dt-no-throw", 0x12, N, 999},
+        {"dt-nr", 0x12, N, 999},
+        {"dt-no-run", 0x12, N, 999},
+        {"dt-s", 0x12, N, 999},
+        {"dt-success", 0x12, N, 999},
+#endif
 
         {nullptr, 0, nullptr, 0}
     };
@@ -983,11 +1034,10 @@ static int get_options(int argc, char **argv) {
     int optc, longind;
     char shortopts[256];
 
-    prepare_shortopts(shortopts, "123456789hH?V", longopts),
-        acc_getopt_init(&mfx_getopt, 1, argc, argv);
+    prepare_shortopts(shortopts, "123456789hH?V", longopts);
+    acc_getopt_init(&mfx_getopt, 1, argc, argv);
     mfx_getopt.progname = progname;
     mfx_getopt.opterr = handle_opterr;
-    opt->o_unix.osabi0 = Elf32_Ehdr::ELFOSABI_LINUX;
     while ((optc = acc_getopt(&mfx_getopt, shortopts, longopts, &longind)) >= 0) {
         if (do_option(optc, argv[mfx_optind - 1]) != 0)
             e_usage();
@@ -996,8 +1046,8 @@ static int get_options(int argc, char **argv) {
     return mfx_optind;
 }
 
+void main_get_envoptions() {
 #if defined(OPTIONS_VAR)
-static void get_envoptions(int argc, char **argv) {
     constexpr int *N = nullptr;
 
     /* only some options are allowed in the environment variable */
@@ -1006,7 +1056,7 @@ static void get_envoptions(int argc, char **argv) {
         // commands
         {"best", 0x10, N, 900},        // compress best
         {"brute", 0x10, N, 901},       // compress best, brute force
-        {"ultra-brute", 0x10, N, 902}, // compress best, brute force
+        {"ultra-brute", 0x10, N, 902}, // compress best, ultra-brute force
         {"fast", 0x10, N, '1'},        // compress faster
 
         // options
@@ -1017,7 +1067,7 @@ static void get_envoptions(int argc, char **argv) {
         {"verbose", 0, N, 'v'},     // verbose mode
 
         // debug options
-        {"disable-random-id", 0x10, N, 545}, // for internal debugging
+        {"disable-random-id", 0x90, N, 545}, // for internal debugging
 
         // backup options
         {"backup", 0x10, N, 'k'},
@@ -1046,15 +1096,17 @@ static void get_envoptions(int argc, char **argv) {
         {"exact", 0x10, N, 525}, // user requires byte-identical decompression
 
         // compression method
-        {"nrv2b", 0x10, N, 702},   // --nrv2b
-        {"nrv2d", 0x10, N, 704},   // --nrv2d
-        {"nrv2e", 0x10, N, 705},   // --nrv2e
-        {"lzma", 0x10, N, 721},    // --lzma
-        {"no-lzma", 0x10, N, 722}, // disable all_methods_use_lzma
+        {"nrv2b", 0x10, N, 702},     // --nrv2b
+        {"nrv2d", 0x10, N, 704},     // --nrv2d
+        {"nrv2e", 0x10, N, 705},     // --nrv2e
+        {"lzma", 0x10, N, 721},      // --lzma
+        {"zstd", 0x10, N, 725},      // --zstd
+        {"misa77", 0x10, N, 726},    // --misa77
+        {"no-lzma", 0x10, N, 722},   // disable all_methods_use_lzma
+        {"no-zstd", 0x10, N, 727},   // --brute and --all-methods skip zstd
+        {"no-misa77", 0x10, N, 728}, // --brute and --all-methods skip misa77
         {"prefer-nrv", 0x10, N, 723},
         {"prefer-ucl", 0x10, N, 724},
-        // compression settings
-        // compression runtime parameters
 
         // win32/pe
         {"compress-exports", 2, N, 630},
@@ -1070,16 +1122,18 @@ static void get_envoptions(int argc, char **argv) {
     const char *var;
     int i, optc, longind;
     int targc;
-    char **targv = nullptr;
+    const char **targv = nullptr;
     static const char sep[] = " \t";
     char shortopts[256];
 
-    var = getenv(OPTIONS_VAR);
+    var = upx_getenv(OPTIONS_VAR);
     if (var == nullptr || !var[0])
         return;
-    env = strdup(var);
+    env = ::strdup(var);
+    assert_noexcept(env != nullptr);
     if (env == nullptr)
         return;
+    const auto env_deleter = upx::MallocDeleter(&env, 1); // don't leak memory
 
     /* count arguments */
     for (p = env, targc = 1;;) {
@@ -1096,15 +1150,16 @@ static void get_envoptions(int argc, char **argv) {
     }
 
     /* alloc temp argv */
-    if (targc > 1)
-        targv = (char **) calloc(targc + 1, sizeof(char *));
-    if (targv == nullptr) {
-        free(env);
-        return;
+    if (targc > 1) {
+        targv = (const char **) upx_calloc(targc + 1, sizeof(char *));
+        assert_noexcept(targv != nullptr);
     }
+    if (targv == nullptr)
+        return;
+    const auto targv_deleter = upx::MallocDeleter(&targv, 1); // don't leak memory
 
     /* fill temp argv */
-    targv[0] = argv[0];
+    targv[0] = argv0;
     for (p = env, targc = 1;;) {
         while (*p && strchr(sep, *p))
             p++;
@@ -1126,7 +1181,7 @@ static void get_envoptions(int argc, char **argv) {
 
     /* handle options */
     prepare_shortopts(shortopts, "123456789", longopts);
-    acc_getopt_init(&mfx_getopt, 1, targc, targv);
+    acc_getopt_init(&mfx_getopt, 1, targc, const_cast<char **>(targv));
     mfx_getopt.progname = progname;
     mfx_getopt.opterr = handle_opterr;
     while ((optc = acc_getopt(&mfx_getopt, shortopts, longopts, &longind)) >= 0) {
@@ -1136,15 +1191,10 @@ static void get_envoptions(int argc, char **argv) {
 
     if (mfx_optind < targc)
         e_envopt(targv[mfx_optind]);
-
-    /* clean up */
-    free(targv);
-    free(env);
-    UNUSED(argc);
-}
 #endif /* defined(OPTIONS_VAR) */
+}
 
-static void first_options(int argc, char **argv) {
+static noinline void first_options(int argc, char **argv) {
     int i;
     int n = argc;
 
@@ -1155,267 +1205,49 @@ static void first_options(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--version") == 0)
             do_option('V' + 256, argv[i]);
+        if (strcmp(argv[i], "--version-short") == 0)
+            do_option(998, argv[i]);
     }
-    for (i = 1; i < n; i++)
+    for (i = 1; i < n; i++) {
         if (strcmp(argv[i], "--help") == 0)
             do_option('h' + 256, argv[i]);
+        if (strcmp(argv[i], "--help-short") == 0) // undocumented and subject to change
+            do_option(996, argv[i]);
+        if (strcmp(argv[i], "--help-verbose") == 0) // undocumented and subject to change
+            do_option(997, argv[i]);
+    }
     for (i = 1; i < n; i++)
         if (strcmp(argv[i], "--no-env") == 0)
             do_option(519, argv[i]);
 }
 
 /*************************************************************************
-// assert a sane architecture and compiler
-**************************************************************************/
-
-template <class T>
-struct TestBELE {
-    __acc_static_noinline bool test(void) {
-        COMPILE_TIME_ASSERT_ALIGNED1(T)
-        struct alignas(1) test1_t {
-            char a;
-            T b;
-        };
-        struct alignas(1) test2_t {
-            char a;
-            T b[3];
-        };
-        test1_t t1[7];
-        UNUSED(t1);
-        test2_t t2[7];
-        UNUSED(t2);
-        COMPILE_TIME_ASSERT(sizeof(test1_t) == 1 + sizeof(T))
-        COMPILE_TIME_ASSERT_ALIGNED1(test1_t)
-        COMPILE_TIME_ASSERT(sizeof(t1) == 7 + 7 * sizeof(T))
-        COMPILE_TIME_ASSERT(sizeof(test2_t) == 1 + 3 * sizeof(T))
-        COMPILE_TIME_ASSERT_ALIGNED1(test2_t)
-        COMPILE_TIME_ASSERT(sizeof(t2) == 7 + 21 * sizeof(T))
-#if defined(__acc_alignof)
-        COMPILE_TIME_ASSERT(__acc_alignof(t1) == 1)
-        COMPILE_TIME_ASSERT(__acc_alignof(t2) == 1)
-#endif
-#if 1
-        T allbits;
-        allbits = 0;
-        allbits += 1;
-        allbits -= 2;
-        T v1;
-        v1 = 1;
-        v1 *= 2;
-        v1 -= 1;
-        T v2;
-        v2 = 1;
-        assert((v1 == v2));
-        assert(!(v1 != v2));
-        assert((v1 <= v2));
-        assert((v1 >= v2));
-        assert(!(v1 < v2));
-        assert(!(v1 > v2));
-        v2 ^= allbits;
-        assert(!(v1 == v2));
-        assert((v1 != v2));
-        assert((v1 <= v2));
-        assert(!(v1 >= v2));
-        assert((v1 < v2));
-        assert(!(v1 > v2));
-        v2 += 2;
-        assert(v1 == 1);
-        assert(v2 == 0);
-        v1 <<= 1;
-        v1 |= v2;
-        v1 >>= 1;
-        v2 &= v1;
-        v2 /= v1;
-        v2 *= v1;
-        assert(v1 == 1);
-        assert(v2 == 0);
-        if ((v1 ^ v2) != 1)
-            return false;
-#endif
-        return true;
-    }
-};
-
-template <class A, class B>
-struct TestNoAliasingStruct {
-    __acc_static_noinline bool test(A *a, B *b) {
-        *a = 0;
-        *b = 0;
-        *b -= 3;
-        return *a != 0;
-    }
-};
-template <class A, class B>
-__acc_static_forceinline bool testNoAliasing(A *a, B *b) {
-    return TestNoAliasingStruct<A, B>::test(a, b);
-}
-template <class T>
-struct TestIntegerWrap {
-    static inline bool inc(T x) { return x + 1 > x; }
-    static inline bool dec(T x) { return x - 1 < x; }
-};
-
-#define ACC_WANT_ACC_CHK_CH 1
-#undef ACCCHK_ASSERT
-#include "miniacc.h"
-
-void upx_compiler_sanity_check(void) {
-#define ACC_WANT_ACC_CHK_CH 1
-#undef ACCCHK_ASSERT
-#define ACCCHK_ASSERT(expr) ACC_COMPILE_TIME_ASSERT(expr)
-#include "miniacc.h"
-#undef ACCCHK_ASSERT
-
-    COMPILE_TIME_ASSERT(sizeof(char) == 1)
-    COMPILE_TIME_ASSERT(sizeof(short) == 2)
-    COMPILE_TIME_ASSERT(sizeof(int) == 4)
-    COMPILE_TIME_ASSERT(sizeof(long) >= 4)
-    COMPILE_TIME_ASSERT(sizeof(void *) >= 4)
-
-    COMPILE_TIME_ASSERT(sizeof(BE16) == 2)
-    COMPILE_TIME_ASSERT(sizeof(BE32) == 4)
-    COMPILE_TIME_ASSERT(sizeof(BE64) == 8)
-    COMPILE_TIME_ASSERT(sizeof(LE16) == 2)
-    COMPILE_TIME_ASSERT(sizeof(LE32) == 4)
-    COMPILE_TIME_ASSERT(sizeof(LE64) == 8)
-
-    COMPILE_TIME_ASSERT_ALIGNED1(BE16)
-    COMPILE_TIME_ASSERT_ALIGNED1(BE32)
-    COMPILE_TIME_ASSERT_ALIGNED1(BE64)
-    COMPILE_TIME_ASSERT_ALIGNED1(LE16)
-    COMPILE_TIME_ASSERT_ALIGNED1(LE32)
-    COMPILE_TIME_ASSERT_ALIGNED1(LE64)
-
-    COMPILE_TIME_ASSERT(sizeof(UPX_VERSION_STRING4) == 4 + 1)
-    assert(strlen(UPX_VERSION_STRING4) == 4);
-    COMPILE_TIME_ASSERT(sizeof(UPX_VERSION_YEAR) == 4 + 1)
-    assert(strlen(UPX_VERSION_YEAR) == 4);
-    assert(memcmp(UPX_VERSION_DATE_ISO, UPX_VERSION_YEAR, 4) == 0);
-    assert(memcmp(&UPX_VERSION_DATE[sizeof(UPX_VERSION_DATE) - 1 - 4], UPX_VERSION_YEAR, 4) == 0);
-    if (gitrev[0]) {
-        size_t revlen = strlen(gitrev);
-        if (strncmp(gitrev, "ERROR", 5) == 0) {
-            assert(revlen == 5 || revlen == 6);
-        } else {
-            assert(revlen == 12 || revlen == 13);
-        }
-        if (revlen == 6 || revlen == 13) {
-            assert(gitrev[revlen - 1] == '+');
-        }
-    }
-    assert(UPX_RSIZE_MAX_MEM == 805306368);
-
-#if 1
-    assert(TestBELE<LE16>::test());
-    assert(TestBELE<LE32>::test());
-    assert(TestBELE<LE64>::test());
-    assert(TestBELE<BE16>::test());
-    assert(TestBELE<BE32>::test());
-    assert(TestBELE<BE64>::test());
-    {
-        alignas(16) static const unsigned char dd[32] = {
-            0, 0, 0, 0,    0,    0,    0,    0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0xfa, 0xf9, 0xf8, 0,
-            0, 0, 0, 0x7f, 0x7e, 0x7d, 0x7c, 0x7b, 0x7a, 0x79, 0x78, 0,    0,    0,    0,    0};
-        const unsigned char *d;
-        const N_BELE_RTP::AbstractPolicy *bele;
-        d = dd + 7;
-        assert(upx_adler32(d, 4) == 0x09f003f7);
-        assert(upx_adler32(d, 4, 0) == 0x09ec03f6);
-        assert(upx_adler32(d, 4, 1) == 0x09f003f7);
-        bele = &N_BELE_RTP::be_policy;
-        assert(get_be16(d) == 0xfffe);
-        assert(bele->get16(d) == 0xfffe);
-        assert(get_be16_signed(d) == -2);
-        assert(get_be24(d) == 0xfffefd);
-        assert(bele->get24(d) == 0xfffefd);
-        assert(get_be24_signed(d) == -259);
-        assert(get_be32(d) == 0xfffefdfc);
-        assert(bele->get32(d) == 0xfffefdfc);
-        assert(get_be32_signed(d) == -66052);
-        bele = &N_BELE_RTP::le_policy;
-        assert(get_le16(d) == 0xfeff);
-        assert(bele->get16(d) == 0xfeff);
-        assert(get_le16_signed(d) == -257);
-        assert(get_le24(d) == 0xfdfeff);
-        assert(bele->get24(d) == 0xfdfeff);
-        assert(get_le24_signed(d) == -131329);
-        assert(get_le32(d) == 0xfcfdfeff);
-        assert(bele->get32(d) == 0xfcfdfeff);
-        assert(get_le32_signed(d) == -50462977);
-        assert(get_le64_signed(d) == -506097522914230529LL);
-        assert(find_be16(d, 2, 0xfffe) == 0);
-        assert(find_le16(d, 2, 0xfeff) == 0);
-        assert(find_be32(d, 4, 0xfffefdfc) == 0);
-        assert(find_le32(d, 4, 0xfcfdfeff) == 0);
-        d += 12;
-        assert(get_be16_signed(d) == 32638);
-        assert(get_be24_signed(d) == 8355453);
-        assert(get_be32_signed(d) == 2138996092);
-        assert(get_be64_signed(d) == 9186918263483431288LL);
-    }
-    {
-        unsigned dd;
-        void *const d = &dd;
-        dd = ne32_to_le32(0xf7f6f5f4);
-        assert(get_le26(d) == 0x03f6f5f4);
-        set_le26(d, 0);
-        assert(get_le26(d) == 0);
-        assert(dd == ne32_to_le32(0xf4000000));
-        set_le26(d, 0xff020304);
-        assert(get_le26(d) == 0x03020304);
-        assert(dd == ne32_to_le32(0xf7020304));
-    }
-#endif
-    union {
-        short v_short;
-        int v_int;
-        long v_long;
-        long long v_llong;
-        BE16 b16;
-        BE32 b32;
-        BE64 b64;
-        LE16 l16;
-        LE32 l32;
-        LE64 l64;
-    } u;
-    assert(testNoAliasing(&u.v_short, &u.b32));
-    assert(testNoAliasing(&u.v_short, &u.l32));
-    assert(testNoAliasing(&u.v_int, &u.b64));
-    assert(testNoAliasing(&u.v_int, &u.l64));
-#if 1
-    // check working -fno-strict-aliasing
-    assert(testNoAliasing(&u.v_short, &u.v_int));
-    assert(testNoAliasing(&u.v_int, &u.v_long));
-    assert(testNoAliasing(&u.v_int, &u.v_llong));
-    assert(testNoAliasing(&u.v_long, &u.v_llong));
-#endif
-
-    assert(TestIntegerWrap<int>::inc(0));
-    assert(!TestIntegerWrap<int>::inc(INT_MAX));
-    assert(TestIntegerWrap<int>::dec(0));
-    assert(!TestIntegerWrap<int>::dec(INT_MIN));
-    assert(TestIntegerWrap<unsigned>::inc(0));
-    assert(!TestIntegerWrap<unsigned>::inc(UINT_MAX));
-    assert(TestIntegerWrap<unsigned>::dec(1));
-    assert(!TestIntegerWrap<unsigned>::dec(0));
-}
-
-/*************************************************************************
 // main entry point
 **************************************************************************/
 
-int upx_main(int argc, char *argv[]) {
+int upx_main(int argc, char *argv[]) may_throw {
     int i;
     static char default_argv0[] = "upx";
-
-    upx_compiler_sanity_check();
-    // Allow serial re-use of upx_main() as a subroutine
-    done_output_name = 0;
-    opt->reset();
-
+    assert(argc >= 1); // sanity check
     if (!argv[0] || !argv[0][0])
         argv[0] = default_argv0;
     argv0 = argv[0];
+
+    // Allow serial re-use of upx_main() as a subroutine
+    exit_code = EXIT_OK;
+    opt->reset();
+
+    upx_compiler_sanity_check();
+    const int dt_res = upx_doctest_check(argc, argv);
+    if (dt_res != 0) {
+        if (dt_res == 2)
+            fprintf(stderr, "%s: doctest requested program exit; Stop.\n", argv0);
+        else
+            fprintf(stderr, "%s: internal error: doctest check failed\n", argv0);
+        e_exit(EXIT_INIT);
+    }
+    opt->reset();
+
 #if (ACC_OS_CYGWIN || ACC_OS_DOS16 || ACC_OS_DOS32 || ACC_OS_EMX || ACC_OS_TOS || ACC_OS_WIN16 ||  \
      ACC_OS_WIN32 || ACC_OS_WIN64)
     {
@@ -1423,7 +1255,7 @@ int upx_main(int argc, char *argv[]) {
         char *p;
         bool allupper = true;
         for (p = prog; *p; p++)
-            if (islower((unsigned char) *p))
+            if (islower((uchar) *p))
                 allupper = false;
         if (allupper)
             fn_strlwr(prog);
@@ -1442,27 +1274,29 @@ int upx_main(int argc, char *argv[]) {
 
     set_term(stderr);
 
-    if (upx_ucl_init() != 0) {
-        show_head();
-        fprintf(stderr, "ucl_init() failed - check your UCL installation !\n");
-        if (UCL_VERSION != ucl_version())
-            fprintf(stderr, "library version conflict (%lx, %lx) - check your UCL installation !\n",
-                    (long) UCL_VERSION, (long) ucl_version());
-        e_exit(EXIT_INIT);
-    }
+#if (WITH_BZIP2)
+    assert(upx_bzip2_init() == 0);
+#endif
     assert(upx_lzma_init() == 0);
-    assert(upx_zlib_init() == 0);
+#if (WITH_MISA77)
+    assert(upx_misa77_init() == 0);
+#endif
 #if (WITH_NRV)
     assert(upx_nrv_init() == 0);
+#endif
+    assert(upx_ucl_init() == 0);
+#if (WITH_ZLIB)
+    assert(upx_zlib_init() == 0);
+#endif
+#if (WITH_ZSTD)
+    assert(upx_zstd_init() == 0);
 #endif
 
     /* get options */
     first_options(argc, argv);
-#if defined(OPTIONS_VAR)
     if (!opt->no_env)
-        get_envoptions(argc, argv);
-#endif
-    i = get_options(argc, argv);
+        main_get_envoptions();
+    i = main_get_options(argc, argv);
     assert(i <= argc);
 
     set_term(nullptr);
@@ -1481,20 +1315,24 @@ int upx_main(int argc, char *argv[]) {
         break;
     case CMD_FILEINFO:
         break;
+    case CMD_SYSINFO:
+        show_sysinfo(OPTIONS_VAR);
+        e_exit(EXIT_OK);
+        break;
+    case CMD_HELP:
+        show_help(2);
+        e_exit(EXIT_OK);
+        break;
     case CMD_LICENSE:
         show_license();
         e_exit(EXIT_OK);
         break;
-    case CMD_HELP:
-        show_help(1);
-        e_exit(EXIT_OK);
-        break;
     case CMD_VERSION:
-        show_version(1);
+        show_version();
         e_exit(EXIT_OK);
         break;
     default:
-        /* ??? */
+        assert(false); // should not happen
         break;
     }
 
@@ -1502,7 +1340,7 @@ int upx_main(int argc, char *argv[]) {
     if (argc == 1)
         e_help();
     set_term(stderr);
-    check_options(i, argc);
+    check_and_update_options(i, argc);
     int num_files = argc - i;
     if (num_files < 1) {
         if (opt->verbose >= 2)
@@ -1511,17 +1349,19 @@ int upx_main(int argc, char *argv[]) {
             e_usage();
     }
 
-    /* start work */
+    /* start work; see work.cpp */
     set_term(stdout);
-    if (do_files(i, argc, argv) != 0)
+    if (do_files(i, argc, argv) != 0) {
+        assert_noexcept(exit_code != 0);
         return exit_code;
+    }
 
     if (gitrev[0]) {
-        bool warn = true;
-        const char *ee = getenv("UPX_DISABLE_GITREV_WARNING");
-        if (ee && ee[0] && strcmp(ee, "1") == 0)
-            warn = false;
-        if (warn) {
+        // also see UPX_CONFIG_DISABLE_GITREV in CMakeLists.txt
+        bool warn_gitrev = true;
+        if (is_envvar_true("UPX_DEBUG_DISABLE_GITREV_WARNING"))
+            warn_gitrev = false;
+        if (warn_gitrev) {
             FILE *f = stdout;
             int fg = con_fg(f, FG_RED);
             con_fprintf(
@@ -1557,7 +1397,7 @@ int _dowildcard = -1;
 }
 #endif
 
-int __acc_cdecl_main main(int argc, char *argv[]) {
+int __acc_cdecl_main main(int argc, char *argv[]) /*noexcept*/ {
 #if 0 && (ACC_OS_DOS32) && defined(__DJGPP__)
     // LFN=n may cause problems with 2.03's _rename and mkdir under WinME
     putenv("LFN=y");
@@ -1567,24 +1407,33 @@ int __acc_cdecl_main main(int argc, char *argv[]) {
     _set_abort_behavior(_WRITE_ABORT_MSG, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
     acc_wildargv(&argc, &argv);
-    // srand((int) time(nullptr));
-    srand((int) clock());
+    upx_rand_init();
 
-#if defined(_WIN32) || 1
-    // runtime check that Win32/MinGW <stdio.h> works as expected
-    {
-        long long ll = argc < 0 ? 0 : -1;
-        unsigned long long llu = (unsigned long long) ll;
-        char buf[256];
-        snprintf(buf, sizeof(buf), ".%d.%ld.%lld.%u.%lu.%llu", -3, -2L, ll, 3U, 2LU, llu);
-        assert(strcmp(buf, ".-3.-2.-1.3.2.18446744073709551615") == 0);
+    // info: main() is implicitly "noexcept", so we need a try block
+#if 0
+    int r = upx_main(argc, argv);
+#else
+    int r;
+    try {
+        r = upx_main(argc, argv);
+    } catch (const Throwable &e) {
+        printErr("unknown", e);
+        std::terminate();
+    } catch (...) {
+        std::terminate();
     }
 #endif
 
-    int r = upx_main(argc, argv);
+    if (opt->debug.debug_level >= 2) {
+        fprintf(stderr, "\nMemBuffer stats: %lld %lld %lld %lld\n",
+                upx_uint64_t(MemBuffer::stats.global_alloc_counter),
+                upx_uint64_t(MemBuffer::stats.global_dealloc_counter),
+                upx_uint64_t(MemBuffer::stats.global_total_bytes),
+                upx_uint64_t(MemBuffer::stats.global_total_active_bytes));
+    }
 
 #if 0 && defined(__GLIBC__)
-    //malloc_stats();
+    // malloc_stats();
 #endif
     return r;
 }

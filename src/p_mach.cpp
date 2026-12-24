@@ -2,7 +2,7 @@
 
    This file is part of the UPX executable compressor.
 
-   Copyright (C) 2004-2021 John Reiser
+   Copyright (C) John Reiser
    All Rights Reserved.
 
    UPX and the UCL library are free software; you can redistribute them
@@ -25,6 +25,7 @@
  */
 
 
+#define ALLOW_INT_PLUS_MEMBUFFER 1
 #include "conf.h"
 
 #include "file.h"
@@ -37,56 +38,66 @@
 #include "p_mach.h"
 #include "ui.h"
 
-static const
+#if (ACC_CC_CLANG)
+#  pragma clang diagnostic ignored "-Wcast-align"
+#endif
+#if (ACC_CC_GNUC >= 0x040200)
+#  pragma GCC diagnostic ignored "-Wcast-align"
+#endif
+#if defined(__CHERI__) && defined(__CHERI_PURE_CAPABILITY__)
+#  pragma clang diagnostic ignored "-Wcheri-capability-misuse" // TODO later
+#endif
+
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-darwin.macho-entry.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-darwin.macho-fold.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-darwin.macho-upxmain.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/i386-darwin.dylib-entry.h"
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/amd64-darwin.macho-entry.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/amd64-darwin.macho-fold.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/amd64-darwin.macho-upxmain.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/amd64-darwin.dylib-entry.h"
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/arm.v5a-darwin.macho-entry.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/arm.v5a-darwin.macho-fold.h"
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/arm64-darwin.macho-entry.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/arm64-darwin.macho-fold.h"
 
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc-darwin.macho-entry.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc-darwin.macho-fold.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc-darwin.macho-upxmain.h"
-static const
+static const CLANG_FORMAT_DUMMY_STATEMENT
 #include "stub/powerpc-darwin.dylib-entry.h"
 
-static const
-#include "stub/powerpc64le-darwin.macho-entry.h"
-static const
-#include "stub/powerpc64le-darwin.macho-fold.h"
-static const
-#include "stub/powerpc64le-darwin.dylib-entry.h"
+static const CLANG_FORMAT_DUMMY_STATEMENT
+#include "stub/powerpc64-darwin.macho-entry.h"
+static const CLANG_FORMAT_DUMMY_STATEMENT
+#include "stub/powerpc64-darwin.macho-fold.h"
+static const CLANG_FORMAT_DUMMY_STATEMENT
+#include "stub/powerpc64-darwin.dylib-entry.h"
 
 // Packing a Darwin (Mach-o) Mac OS X dylib (dynamic shared library)
 // is restricted.  UPX gets control as the -init function, at the very
 // end of processing by dyld.  Relocation, loading of dependent libraries,
 // etc., already have taken place before decompression.  So the Mach-o
 // headers, the __IMPORT segment, the __LINKEDIT segment, anything
-// that is modifed by relocation, etc., cannot be compressed.
+// that is modified by relocation, etc., cannot be compressed.
 // We simplify arbitrarily by compressing only the __TEXT segment,
 // which must be the first segment.
 
@@ -109,7 +120,7 @@ static const Lc_seg_info lc_seg_info[2] = {
 // > 0 : actual size
 // < 0 : neg. of minimum size; total must be (0 mod 4) or (0 mod 8)
 //
-static const signed char lc_cmd_size[] = {
+static const upx_int8_t lc_cmd_size[] = {
 // 2021-12: gcc 11.2.1 does not support 'sizeof' in designated initializer.
 // 2021-12: gcc 11.2.1 does not support [enum] as designator.
 // 2021-12: "clang++-10 -std=c++14":
@@ -180,6 +191,7 @@ static int is_bad_linker_command(
     unsigned cmd, unsigned cmdsize,
     unsigned headway, unsigned lc_seg, unsigned szAddr)
 {
+    cmd &= ~LC_REQ_DYLD;
    return !cmd  // there is no LC_ cmd 0
    || sizeof(lc_cmd_size) <= cmd  // beyond table of known sizes
    || !lc_cmd_size[cmd]  // obsolete, or proper size not known to us
@@ -237,7 +249,7 @@ PackDylibPPC32::PackDylibPPC32(InputFile *f) : super(f)
 {
     my_filetype = Mach_header::MH_DYLIB;
 }
-PackDylibPPC64LE::PackDylibPPC64LE(InputFile *f) : super(f)
+PackDylibPPC64::PackDylibPPC64(InputFile *f) : super(f)
 {
     my_filetype = Mach_header::MH_DYLIB;
 }
@@ -260,9 +272,9 @@ PackMachPPC32::PackMachPPC32(InputFile *f) : super(f, Mach_header::CPU_TYPE_POWE
         sizeof(Mach_ppc_thread_state)>>2, sizeof(threado), 12)
 { }
 
-PackMachPPC64LE::PackMachPPC64LE(InputFile *f) : super(f, Mach_header::CPU_TYPE_POWERPC64LE,
+PackMachPPC64::PackMachPPC64(InputFile *f) : super(f, Mach_header::CPU_TYPE_POWERPC64,
         Mach_header::MH_EXECUTE, Mach_thread_command::PPC_THREAD_STATE64,
-        sizeof(Mach_ppcle_thread_state64)>>2, sizeof(threado), 16)
+        sizeof(Mach_ppc_thread_state64)>>2, sizeof(threado), 16)
 { }
 
 const int *PackMachPPC32::getFilters() const
@@ -271,7 +283,7 @@ const int *PackMachPPC32::getFilters() const
     return filters;
 }
 
-const int *PackMachPPC64LE::getFilters() const
+const int *PackMachPPC64::getFilters() const
 {
     static const int filters[] = { 0xd0, FT_END };
     return filters;
@@ -317,7 +329,11 @@ int const *PackMachARMEL::getFilters() const
 
 int const *PackMachARM64EL::getFilters() const
 {
-    static const int filters[] = { 0x52, FT_END };
+    static const int filters[] = {
+        0x52,
+        0x53,
+        FT_END,
+    };
     return filters;
 }
 
@@ -326,9 +342,9 @@ Linker *PackMachPPC32::newLinker() const
     return new ElfLinkerPpc32;
 }
 
-Linker *PackMachPPC64LE::newLinker() const
+Linker *PackMachPPC64::newLinker() const
 {
-    return new ElfLinkerPpc64le;
+    return new ElfLinkerPpc64;
 }
 
 Linker *PackMachI386::newLinker() const
@@ -475,7 +491,7 @@ PackMachBase<T>::buildMachLoader(
     Filter const *ft
 )
 {
-    initLoader(proto, szproto);
+    initLoader(0, proto, szproto);
 
     struct b_info h; memset(&h, 0, sizeof(h));
     unsigned fold_hdrlen = 0;
@@ -553,7 +569,6 @@ PackMachBase<T>::compare_segment_command(void const *const aa, void const *const
     unsigned const xb = b->cmd - lc_seg;
            if (xa < xb)        return -1;  // LC_SEGMENT first
            if (xa > xb)        return  1;
-           if (0 != xa)        return  0;  // not LC_SEGMENT
     // Ascending by .fileoff so that find_SEGMENT_gap works
     if (a->fileoff < b->fileoff)
                                return -1;
@@ -563,9 +578,20 @@ PackMachBase<T>::compare_segment_command(void const *const aa, void const *const
     if (a->vmaddr < b->vmaddr) return -1;
     if (a->vmaddr > b->vmaddr) return  1;
     // Descending by .vmsize
-    if (a->vmsize)             return -1;  // 'a' is first
-    if (b->vmsize)             return  1;  // 'a' is last
+    if ((a->vmsize != 0) != (b->vmsize != 0))
+        return (a->vmsize != 0) ? -1 : 1;
     // What could remain?
+    // try to make sort order deterministic and just compare more fields
+#define CMP(field) \
+    if (a->field != b->field) return a->field < b->field ? -1 : 1
+    CMP(vmsize);
+    CMP(cmdsize);
+    CMP(filesize);
+    CMP(maxprot);
+    CMP(initprot);
+    CMP(nsects);
+    CMP(flags);
+#undef CMP
     return 0;
 }
 
@@ -902,6 +928,8 @@ void PackMachBase<T>::pack4dylib(  // append PackHeader
                 fi->readx(data, len);
                 unsigned const pos = o__mod_init_func - seg->fileoff;
                 if (pos < seg->filesize) {
+                    if (sizeof(unsigned) > (seg->filesize - pos))
+                        throwCantPack("bad __mod_init_func");
                     if (*(unsigned *)(pos + data) != (unsigned)prev_mod_init_func) {
                         throwCantPack("__mod_init_func inconsistent");
                     }
@@ -954,7 +982,7 @@ void PackDylibPPC32::pack4(OutputFile *fo, Filter &ft)  // append PackHeader
     pack4dylib(fo, ft, threado.state.srr0);
 }
 
-void PackDylibPPC64LE::pack4(OutputFile *fo, Filter &ft)  // append PackHeader
+void PackDylibPPC64::pack4(OutputFile *fo, Filter &ft)  // append PackHeader
 {
     pack4dylib(fo, ft, threado.state64.srr0);
 }
@@ -1013,7 +1041,7 @@ off_t PackDylibAMD64::pack3(OutputFile *fo, Filter &ft)  // append loader
     upx_uint64_t const zero = 0;
     off_t len = fo->getBytesWritten();
     fo->write(&zero, 3& (0u-len));
-    len += (3& (0u-len)) + 3*sizeof(disp);
+    // len += (3& (0u-len)) + 3*sizeof(disp);
 
     disp = prev_mod_init_func;
     fo->write(&disp, sizeof(disp));  // user .init_address
@@ -1055,7 +1083,7 @@ off_t PackDylibPPC32::pack3(OutputFile *fo, Filter &ft)  // append loader
     return len;
 }
 
-off_t PackDylibPPC64LE::pack3(OutputFile *fo, Filter &ft)  // append loader
+off_t PackDylibPPC64::pack3(OutputFile *fo, Filter &ft)  // append loader
 {
     TE64 disp;
     upx_uint64_t const zero = 0;
@@ -1223,7 +1251,7 @@ void PackMachPPC32::pack1_setup_threado(OutputFile *const fo)
     fo->write(&threado, sizeof(threado));
 }
 
-void PackMachPPC64LE::pack1_setup_threado(OutputFile *const fo)
+void PackMachPPC64::pack1_setup_threado(OutputFile *const fo)
 {
     threado.cmd = Mach_command::LC_UNIXTHREAD;
     threado.cmdsize = sizeof(threado);
@@ -1396,6 +1424,7 @@ void PackMachBase<T>::pack1(OutputFile *const fo, Filter &/*ft*/)  // generate e
         unsigned const sz_threado = threado_size();
         MemBuffer space(sz_threado); memset(space, 0, sz_threado);
         fo->write(space, sz_threado);
+        UNUSED(cmdsize);
     }
     else if (my_filetype == Mach_header::MH_DYLIB) {
         Mach_command const *ptr = (Mach_command const *)rawmseg;
@@ -1427,6 +1456,7 @@ void PackMachBase<T>::pack1(OutputFile *const fo, Filter &/*ft*/)  // generate e
         }
         memset(&linkitem, 0, sizeof(linkitem));
         fo->write(&linkitem, sizeof(linkitem));
+        UNUSED(cmdsize);
     }
     sz_mach_headers = fo->getBytesWritten();
     gap = secTEXT.offset - sz_mach_headers;
@@ -1443,11 +1473,7 @@ void PackMachBase<T>::pack1(OutputFile *const fo, Filter &/*ft*/)  // generate e
 #define WANT_MACH_HEADER_ENUM 1
 #include "p_mach_enum.h"
 
-static unsigned
-umin(unsigned a, unsigned b)
-{
-    return (a <= b) ? a : b;
-}
+#define MAX_N_CMDS 256
 
 template <class T>
 void PackMachBase<T>::unpack(OutputFile *fo)
@@ -1485,14 +1511,17 @@ void PackMachBase<T>::unpack(OutputFile *fo)
         infoWarning("packed size too big; discarding appended data, keeping backup");
     }
 
-    ibuf.alloc(blocksize + OVERHEAD);
+    ibuf.alloc(blocksize + OVERHEAD + (blocksize >> ELF_NRV_FUDGE));
     b_info bhdr; memset(&bhdr, 0, sizeof(bhdr));
     fi->readx(&bhdr, sizeof(bhdr));
     ph.u_len = get_te32(&bhdr.sz_unc);
     ph.c_len = get_te32(&bhdr.sz_cpr);
-    if ((unsigned)file_size < ph.c_len || ph.c_len == 0 || ph.u_len == 0)
+    if ((unsigned)file_size < ph.c_len || ph.c_len == 0 || ph.u_len < sizeof(mhdri))
         throwCantUnpack("file header corrupted");
     ph.method = bhdr.b_method;
+    if (ph.method < M_NRV2B_LE32
+    ||  ph.method > M_BZIP2)
+        throwCantUnpack("file header bad method");
     ph.filter = bhdr.b_ftid;
     ph.filter_cto = bhdr.b_cto8;
 
@@ -1507,7 +1536,7 @@ void PackMachBase<T>::unpack(OutputFile *fo)
     ||  mhdri.filetype   != mhdr->filetype)
         throwCantUnpack("file header corrupted");
     unsigned const ncmds = mhdr->ncmds;
-    if (!ncmds || 24 < ncmds) { // arbitrary limit
+    if (!ncmds || MAX_N_CMDS < ncmds) { // arbitrary limit
         char msg[40]; snprintf(msg, sizeof(msg),
             "bad Mach_header.ncmds = %d", ncmds);
         throwCantUnpack(msg);
@@ -1518,20 +1547,22 @@ void PackMachBase<T>::unpack(OutputFile *fo)
     unsigned char const *ptr = (unsigned char const *)(1+mhdr);
     unsigned headway = mhdr_buf.getSize() - sizeof(*mhdr);
     for (unsigned j= 0; j < ncmds; ++j) {
+        if (headway < sizeof(Mach_command))
+            throwCantUnpack("bad packed Mach load_command");
         unsigned cmdsize = ((Mach_command const *)ptr)->cmdsize;
         if (is_bad_linker_command( ((Mach_command const *)ptr)->cmd, cmdsize,
                 headway, lc_seg, sizeof(Addr))) {
             char msg[50]; snprintf(msg, sizeof(msg),
-                "bad packed Mach load_command @%#x", ptr_udiff(ptr, mhdr));
+                "bad packed Mach load_command @%#x", ptr_udiff_bytes(ptr, mhdr));
             throwCantUnpack(msg);
         }
-        memcpy(&msegcmd[j], ptr, umin(sizeof(Mach_segment_command), cmdsize));
+        memcpy(&msegcmd[j], ptr, upx::umin(usizeof(Mach_segment_command), cmdsize));
         headway -= cmdsize;
         ptr     += cmdsize;
     }
 
     // Put LC_SEGMENT together at the beginning
-    qsort(msegcmd, ncmds, sizeof(*msegcmd), compare_segment_command);
+    upx_qsort(msegcmd, ncmds, sizeof(*msegcmd), compare_segment_command);
     n_segment = 0;
     for (unsigned j= 0; j < ncmds; ++j) {
         n_segment += (lc_seg==msegcmd[j].cmd);
@@ -1559,8 +1590,12 @@ void PackMachBase<T>::unpack(OutputFile *fo)
     }
     Mach_segment_command const *sc = (Mach_segment_command const *)(void *)(1+ mhdr);
     if (my_filetype==Mach_header::MH_DYLIB) { // rest of lc_seg are not compressed
+        // rawmseg holds mhdri.ncmds load commands (canUnpack bounds-checked them),
+        // but the walk below counts with ncmds from the decompressed header
+        if (mhdri.ncmds != mhdr->ncmds)
+            throwCantUnpack("file header corrupted");
         upx_uint64_t cpr_mod_init_func(0);
-                TE32 unc_mod_init_func; *(int *)&unc_mod_init_func = 0;
+                TE32 unc_mod_init_func = {}; // *(int *)&unc_mod_init_func = 0;
         Mach_segment_command const *rc = rawmseg;
         rc = (Mach_segment_command const *)(rc->cmdsize + (char const *)rc);
         sc = (Mach_segment_command const *)(sc->cmdsize + (char const *)sc);
@@ -1584,7 +1619,10 @@ void PackMachBase<T>::unpack(OutputFile *fo)
                 MemBuffer data(len);
                 fi->readx(data, len);
                 if (!strcmp("__DATA", rc->segname)) {
-                    set_te32(&data[o__mod_init_func - rc->fileoff], unc_mod_init_func);
+                    unsigned const mif_off = o__mod_init_func - rc->fileoff;
+                    if (sizeof(unc_mod_init_func) > len || mif_off > len - sizeof(unc_mod_init_func))
+                        throwCantUnpack("bad __mod_init_func");
+                    set_te32(&data[mif_off], unc_mod_init_func);
                 }
                 if (fo)
                     fo->write(data, len);
@@ -1606,7 +1644,7 @@ void PackMachBase<T>::unpack(OutputFile *fo)
 
 // The prize is the value of overlay_offset: the offset of compressed data
 template <class T>
-int PackMachBase<T>::canUnpack()
+tribool PackMachBase<T>::canUnpack()
 {
     unsigned const lc_seg = lc_seg_info[sizeof(Addr)>>3].segment_cmd;
     fi->seek(0, SEEK_SET);
@@ -1621,6 +1659,12 @@ int PackMachBase<T>::canUnpack()
 
     unsigned const ncmds = mhdri.ncmds;
     int headway = (int)mhdri.sizeofcmds;
+    if (!ncmds || MAX_N_CMDS < ncmds || file_size < headway
+     ||  headway < 4*4 ) {
+        char msg[80]; snprintf(msg, sizeof(msg),
+            "bad Mach_header ncmds=%d  sizeofcmds=0x%x", ncmds, headway);
+        throwCantUnpack(msg);
+    }
     // old style:   LC_SEGMENT + LC_UNIXTHREAD  [smaller, varies by $ARCH]
     // new style: 3*LC_SEGMENT + LC_MAIN        [larger]
     if ((2 == ncmds
@@ -1651,22 +1695,37 @@ int PackMachBase<T>::canUnpack()
     Mach_command const *ptr = (Mach_command const *)rawmseg;
     for (unsigned j= 0; j < ncmds;
             ptr = (Mach_command const *)(ptr->cmdsize + (char const *)ptr), ++j) {
+        if (headway < (int)sizeof(Mach_command)) {
+            char buf[200]; snprintf(buf, sizeof(buf),
+                "bad Mach_command[%u]{@0x%zx,+0x%x}",
+                    j, (sizeof(mhdri) + ((char const *)ptr - (char const *)rawmseg)), headway);
+            throwCantPack(buf);
+        }
         unsigned const cmd = ptr->cmd;
         unsigned const cmdsize = ptr->cmdsize;
         if (is_bad_linker_command(cmd, cmdsize, headway, lc_seg, sizeof(Addr))) {
-                infoWarning("bad Mach_command[%u]{@0x%lx,+0x%x}: file_size=0x%lx  cmdsize=0x%lx",
-                    j, (unsigned long) (sizeof(mhdri) + ((char const *)ptr - (char const *)rawmseg)), headway,
-                    (unsigned long) file_size, (unsigned long)ptr->cmdsize);
+                opt->info_mode += 1;
+                infoWarning("bad Mach_command[%u]{@0x%zx,+0x%x}=0x%x: file_size=0x%lx  cmdsize=0x%lx",
+                    j, (sizeof(mhdri) + ((char const *)ptr - (char const *)rawmseg)), headway,
+                    cmd, (unsigned long) file_size, (unsigned long)ptr->cmdsize);
+                opt->info_mode -= 1;
                 throwCantUnpack("file corrupted");
+        }
+        headway -= cmdsize;
+        if (headway < 0) {
+            infoWarning("Mach_command[%u]{@%lu}.cmdsize = %u", j,
+                (unsigned long) (sizeof(mhdri) + mhdri.sizeofcmds - (headway + ptr->cmdsize)),
+                (unsigned)ptr->cmdsize);
+            throwCantUnpack("sum(.cmdsize) exceeds .sizeofcmds");
         }
         if (lc_seg == ptr->cmd) {
             Mach_segment_command const *const segptr = (Mach_segment_command const *)ptr;
             if ((unsigned long)file_size < segptr->filesize
             ||  (unsigned long)file_size < segptr->fileoff
             ||  (unsigned long)file_size < (segptr->filesize + segptr->fileoff)) {
-                infoWarning("bad Mach_segment_command[%u]{@0x%lx,+0x%x}: file_size=0x%lx  cmdsize=0x%lx"
+                infoWarning("bad Mach_segment_command[%u]{@0x%zx,+0x%x}: file_size=0x%lx  cmdsize=0x%lx"
                       "  filesize=0x%lx  fileoff=0x%lx",
-                    j, (unsigned long) (sizeof(mhdri) + ((char const *)ptr - (char const *)rawmseg)), headway,
+                    j, (sizeof(mhdri) + ((char const *)ptr - (char const *)rawmseg)), headway,
                     (unsigned long) file_size, (unsigned long)ptr->cmdsize,
                     (unsigned long)segptr->filesize, (unsigned long)segptr->fileoff);
                 throwCantUnpack("file corrupted");
@@ -1694,12 +1753,6 @@ int PackMachBase<T>::canUnpack()
                 }
             }
             pos_next = segptr->filesize + segptr->fileoff;
-            if ((headway -= ptr->cmdsize) < 0) {
-                infoWarning("Mach_command[%u]{@%lu}.cmdsize = %u", j,
-                    (unsigned long) (sizeof(mhdri) + mhdri.sizeofcmds - (headway + ptr->cmdsize)),
-                    (unsigned)ptr->cmdsize);
-                throwCantUnpack("sum(.cmdsize) exceeds .sizeofcmds");
-            }
         }
         else if (Mach_command::LC_UNIXTHREAD==ptr->cmd) {
             rip = entryVMA = threadc_getPC(ptr);
@@ -1716,7 +1769,7 @@ int PackMachBase<T>::canUnpack()
     }
 
     int const small = 32 + sizeof(overlay_offset);
-    unsigned bufsize = 4096;
+    unsigned bufsize = my_page_size + sizeof(PackHeader) + sizeof(overlay_offset);
     if (391 == style) { // PackHeader precedes __LINKEDIT
         fi->seek(offLINK - bufsize, SEEK_SET);
     } else
@@ -1727,21 +1780,26 @@ int PackMachBase<T>::canUnpack()
         else { // PackHeader follows loader at __LINKEDIT
             if ((off_t)bufsize > (fi->st_size() - offLINK)) {
                 bufsize = fi->st_size() - offLINK;
+                if (bufsize < sizeof(struct b_info)) {
+                    throwCantUnpack("bad offLINK %p %p",
+                        (void *)offLINK, (void *)file_size);
+                }
             }
             fi->seek(offLINK, SEEK_SET);
         }
     } else
     if (395 == style) {
-        fi->seek(offLINK - bufsize - sizeof(PackHeader), SEEK_SET);
+        fi->seek(offLINK - bufsize, SEEK_SET);
     }
     MemBuffer buf(bufsize);
-    MemBuffer buf3(bufsize);
+    MemBuffer buf3(upx::max(bufsize, 0x1008u));
+    buf3.clear();
 
     fi->readx(buf, bufsize);
     // Do not overwrite buf[]; For scratch space, then use buf3 instead.
 
     int i = bufsize;
-    while (i > small && 0 == buf[--i]) { }
+    while (i > small && 0 == buf[--i]) { } // why is this search so slow?
     i -= small;
     // allow incompressible extents
     if (i < 1 || !getPackHeader(buf + i, bufsize - i, true)) {
@@ -1753,24 +1811,32 @@ int PackMachBase<T>::canUnpack()
             fi->readx(buf3, bufsize);
             unsigned char const *b = &buf3[0];
             unsigned disp = *(TE32 const *)&b[1];
-            // Emulate the code
-            if (0xe8==b[0] && disp < bufsize
-                // This has been obsoleted by amd64-darwin.macho-entry.S
-                // searching for "executable_path=" etc.
-            &&  0x5d==b[5+disp] && 0xe8==b[6+disp]) {
-                unsigned disp2 = 0u - *(TE32 const *)&b[7+disp];
-                if (disp2 < (12+disp) && 0x5b==b[11+disp-disp2]) {
-                    struct b_info const *bptr = (struct b_info const *)&b[11+disp];
-                    // This is the folded stub.
-                    // FIXME: check b_method?
-                    if (bptr->sz_cpr < bptr->sz_unc && bptr->sz_unc < 0x1000) {
-                        b = bptr->sz_cpr + (unsigned char const *)(1+ bptr);
-                        // FIXME: check PackHeader::putPackHeader(), packhead.cpp
-                        overlay_offset = *(TE32 const *)(32 + b);
-                        if (overlay_offset < 0x1000) {
-                            return true;  // success
+            if (CPU_TYPE_X86_64 == my_cputype) { // Emulate the code
+                if (0xe8==b[0] && disp < bufsize
+                    // disp and the b_info that follow it are used as raw offsets
+                    // into buf3, which holds only bufsize bytes that were read.
+                    && (disp + 11 + sizeof(struct b_info)) <= bufsize
+                    // This has been obsoleted by amd64-darwin.macho-entry.S
+                    // searching for "executable_path=" etc.
+                &&  0x5d==b[5+disp] && 0xe8==b[6+disp]) {
+                    unsigned disp2 = 0u - *(TE32 const *)&b[7+disp];
+                    if (disp2 < (12+disp) && 0x5b==b[11+disp-disp2]) {
+                        struct b_info const *bptr = (struct b_info const *)&b[11+disp];
+                        // This is the folded stub.
+                        // FIXME: check b_method?
+                        if (bptr->sz_cpr < bptr->sz_unc && bptr->sz_unc < 0x1000
+                            // overlay_offset is read at (32 + b); keep that read
+                            // inside the bytes that were read into buf3.
+                        && ((11 + disp + sizeof(struct b_info) + (unsigned) bptr->sz_cpr)
+                                + 32 + sizeof(TE32)) <= bufsize) {
+                            b = bptr->sz_cpr + (unsigned char const *)(1+ bptr);
+                            // FIXME: check PackHeader::putPackHeader(), packhead.cpp
+                            overlay_offset = *(TE32 const *)(32 + b);
+                            if (overlay_offset < 0x1000) {
+                                return true;  // success
+                            }
+                            overlay_offset = 0;  // failure
                         }
-                        overlay_offset = 0;
                     }
                 }
             }
@@ -1828,7 +1894,7 @@ int PackMachBase<T>::canUnpack()
                 &&  (Mach_header::MH_MAGIC + (sizeof(Addr)>>3)) == uptr[1]) {
                     return true;
                 }
-                unsigned const magic = get_te32(1+ (char const *)uptr);
+                unsigned const magic = get_te32(&uptr[1]);  // FIXME:  probable bug
                 if ((M_NRV2B_8 == method || M_NRV2E_8 == method)
                 && 0xfc==(0xfc & uptr[0])
                 &&  (Mach_header::MH_MAGIC + (sizeof(Addr)>>3)) == magic) {
@@ -1847,9 +1913,13 @@ int PackMachBase<T>::canUnpack()
             unsigned const *p;
             for (p = (unsigned const *)&buf3[0x1000]; p > lo; ) if (*--p) {
                 overlay_offset  = *(TE32 const *)p;
+                if ((unsigned)file_size < (overlay_offset + sizeof(PackHeader) + sizeof(overlay_offset)))
+                    throwCantUnpack("file corrupted");
                 if ((off_t)overlay_offset < offLINK) {
                     overlay_offset = ((char const *)p - (char const *)lo) +
                         (offLINK - 0x1000) - overlay_offset + sizeof(l_info);
+                    if ((unsigned)file_size < (overlay_offset + sizeof(PackHeader) + sizeof(overlay_offset)))
+                        throwCantUnpack("file corrupted");
                     fi->seek(overlay_offset, SEEK_SET);
                     fi->readx(buf3, bufsize);
                     if (b_ptr->sz_unc < 0x4000
@@ -1869,7 +1939,7 @@ int PackMachBase<T>::canUnpack()
     if (       overlay_offset < sz_mach_headers
     ||  (off_t)overlay_offset >= file_size) {
         infoWarning("file corrupted: %s", fi->getName());
-        MemBuffer buf2(umin(1<<14, file_size));
+        MemBuffer buf2(upx::umin(1u<<14, file_size_u32));
         fi->seek(sz_mach_headers, SEEK_SET);
         fi->readx(buf2, buf2.getSize());
         unsigned const *p = (unsigned const *)&buf2[0];
@@ -1898,7 +1968,7 @@ template <class T>
 upx_uint64_t PackMachBase<T>::get_mod_init_func(Mach_segment_command const *segptr)
 {
     for (Mach_section_command const *secptr = (Mach_section_command const *)(1+ segptr);
-        ptr_udiff(secptr, segptr) < segptr->cmdsize;
+        ptr_udiff_bytes(secptr, segptr) < segptr->cmdsize;
         ++secptr
     ) {
         if (sizeof(Addr) == secptr->size
@@ -1914,7 +1984,7 @@ upx_uint64_t PackMachBase<T>::get_mod_init_func(Mach_segment_command const *segp
 }
 
 template <class T>
-bool PackMachBase<T>::canPack()
+tribool PackMachBase<T>::canPack()
 {
     unsigned const lc_seg = lc_seg_info[sizeof(Addr)>>3].segment_cmd;
     fi->seek(0, SEEK_SET);
@@ -1928,20 +1998,20 @@ bool PackMachBase<T>::canPack()
     my_cpusubtype = mhdri.cpusubtype;
 
     unsigned const ncmds = mhdri.ncmds;
-    if (!ncmds || 256 < ncmds) { // arbitrary, but guard against garbage
-        throwCantPack("256 < Mach_header.ncmds");
+    if (!ncmds || MAX_N_CMDS < ncmds) { // arbitrary, but guard against garbage
+        throwCantPack("%d < Mach_header.ncmds", MAX_N_CMDS);
     }
     unsigned const sz_mhcmds = (unsigned)mhdri.sizeofcmds;
-    unsigned headway = file_size - sizeof(mhdri);
+    unsigned headway = upx::umin(sz_mhcmds, file_size_u32 - usizeof(mhdri));
     if (headway < sz_mhcmds) {
         char buf[32]; snprintf(buf, sizeof(buf), "bad sizeofcmds %d", sz_mhcmds);
         throwCantPack(buf);
     }
     if (!sz_mhcmds
-    ||  16384 < sz_mhcmds) { // somewhat arbitrary, but amd64-darwin.macho-upxmain.c
-        throwCantPack("16384 < Mach_header.sizeofcmds (or ==0)");
+    ||  32768 < sz_mhcmds) { // somewhat arbitrary, but *-darwin.macho-upxmain.c
+        throwCantPack("32768 < Mach_header.sizeofcmds (or ==0)");
     }
-    rawmseg_buf.alloc(sz_mhcmds);
+    rawmseg_buf.alloc(headway);
     rawmseg = (Mach_segment_command *)(void *)rawmseg_buf;
     fi->readx(rawmseg, mhdri.sizeofcmds);
 
@@ -1950,18 +2020,39 @@ bool PackMachBase<T>::canPack()
     unsigned char const *ptr = (unsigned char const *)rawmseg;
     for (unsigned j= 0; j < ncmds; ++j) {
         Mach_segment_command const *segptr = (Mach_segment_command const *)ptr;
+        if (headway < sizeof(Mach_command)) {
+            char buf[200]; snprintf(buf, sizeof(buf),
+                "bad Mach_command[%u]{@0x%zx,+0x%x}",
+                    j, (sizeof(mhdri) + ((char const *)segptr - (char const *)rawmseg)), headway);
+            throwCantPack(buf);
+        }
         unsigned const cmd     = segptr->cmd &~ LC_REQ_DYLD;
         unsigned const cmdsize = segptr->cmdsize;
         if (is_bad_linker_command(cmd, cmdsize, headway, lc_seg, sizeof(Addr))) {
-            char buf[80]; snprintf(buf, sizeof(buf),
-                "bad Mach_command[%d]{cmd=%#x, size=%#x}", j,
-                cmd, cmdsize);
+            char buf[200]; snprintf(buf, sizeof(buf),
+                "bad Mach_command[%u]{@0x%zx,+0x%x}=0x%x: file_size=0x%lx  cmdsize=0x%x",
+                    j, (sizeof(mhdri) + ((char const *)segptr - (char const *)rawmseg)), headway,
+                    cmd, (unsigned long) file_size, cmdsize);
             throwCantPack(buf);
         }
         headway -= cmdsize;
         if (lc_seg == cmd) {
             msegcmd[j] = *segptr;
-            if (!strcmp("__TEXT", segptr->segname)) {
+            // is_bad_linker_command() only checks that cmdsize encodes a whole
+            // number of sections; the nsects field itself is never compared
+            // against cmdsize. pack4dylib() later walks segptr->nsects section
+            // commands from (1+ segptr), so an inflated nsects reads past the
+            // end of rawmseg. Require the two to agree.
+            unsigned const segcmdsize = lc_seg_info[sizeof(Addr) >> 3].segcmdsize;
+            unsigned const seccmdsize = lc_seg_info[sizeof(Addr) >> 3].seccmdsize;
+            if (seccmdsize == 0 || segptr->nsects != (cmdsize - segcmdsize) / seccmdsize) {
+                char buf[64]; snprintf(buf, sizeof(buf),
+                    "bad LC_SEGMENT[%u].nsects %#x", j, (unsigned) segptr->nsects);
+                throwCantPack(buf);
+            }
+            // The first section of __TEXT exists only if nsects >= 1;
+            // otherwise (1+ segptr) may already be past the end of rawmseg.
+            if (!strcmp("__TEXT", segptr->segname) && 1 <= segptr->nsects) {
                 Mach_section_command const *secp =
                     (Mach_section_command const *)(const void*)(const char*)(1+ segptr);
                 unsigned const offset = secp->offset;
@@ -2005,7 +2096,7 @@ bool PackMachBase<T>::canPack()
     }
 
     // Put LC_SEGMENT together at the beginning
-    qsort(msegcmd, ncmds, sizeof(*msegcmd), compare_segment_command);
+    upx_qsort(msegcmd, ncmds, sizeof(*msegcmd), compare_segment_command);
 
     if (lc_seg==msegcmd[0].cmd && 0==msegcmd[0].vmaddr
     &&  !strcmp("__PAGEZERO", msegcmd[0].segname)) {
@@ -2024,7 +2115,7 @@ bool PackMachBase<T>::canPack()
             if (vma_max < t) {
                 vma_max = t;
             }
-            // Segments need not be contigous (esp. "rust"/"go")
+            // Segments need not be contiguous (esp. "rust"/"go")
             sz_segment = msegcmd[j].filesize + msegcmd[j].fileoff - msegcmd[0].fileoff;
         }
     }
@@ -2103,17 +2194,17 @@ bool PackMachBase<T>::canPack()
             sizeof(stub_powerpc_darwin_dylib_entry), 0, 0,
                    stub_powerpc_darwin_dylib_entry,  nullptr, nullptr
         },
-        {CPU_TYPE_POWERPC64LE, MH_EXECUTE,
-            sizeof(stub_powerpc64le_darwin_macho_entry),
-            sizeof(stub_powerpc64le_darwin_macho_fold),
+        {CPU_TYPE_POWERPC64, MH_EXECUTE,
+            sizeof(stub_powerpc64_darwin_macho_entry),
+            sizeof(stub_powerpc64_darwin_macho_fold),
             0,
-                   stub_powerpc64le_darwin_macho_entry,
-                   stub_powerpc64le_darwin_macho_fold,
+                   stub_powerpc64_darwin_macho_entry,
+                   stub_powerpc64_darwin_macho_fold,
                    nullptr
         },
-        {CPU_TYPE_POWERPC64LE, MH_DYLIB,
-            sizeof(stub_powerpc64le_darwin_dylib_entry), 0, 0,
-                   stub_powerpc64le_darwin_dylib_entry,  nullptr, nullptr
+        {CPU_TYPE_POWERPC64, MH_DYLIB,
+            sizeof(stub_powerpc64_darwin_dylib_entry), 0, 0,
+                   stub_powerpc64_darwin_dylib_entry,  nullptr, nullptr
         },
         {0,0, 0,0,0, nullptr,nullptr,nullptr}
     };
@@ -2209,10 +2300,19 @@ bool PackMachBase<T>::canPack()
             break;
         }
     }
+    // disable macOS packing until we do support macOS 13+
+    //   https://github.com/upx/upx/issues/612
+    if (my_cputype == CPU_TYPE_X86_64 || my_cputype == CPU_TYPE_ARM64) {
+        bool force = opt->darwin_macho.force_macos || is_envvar_true("UPX_DEBUG_FORCE_PACK_MACOS");
+        if (!force)
+            throwCantPack("macOS is currently not supported (try --force-macos)");
+    }
     return true;
 }
 
+// instantiate instances
 template class PackMachBase<MachClass_BE32>;
+// template class PackMachBase<MachClass_BE64>; // currently not used
 template class PackMachBase<MachClass_LE32>;
 template class PackMachBase<MachClass_LE64>;
 
@@ -2236,6 +2336,11 @@ unsigned PackMachFat::check_fat_head()
     }
     for (unsigned j=0; j < nfat; ++j) {
         unsigned const align = arch[j].align;
+        if (24 < align) {
+            char msg[80]; snprintf(msg, sizeof(msg),
+                "bad fat_arch alignment 0x%x > 24", align);
+            throwCantPack(msg);
+        }
         unsigned const mask = ~(~0u<<align);
         unsigned const size = arch[j].size;
         unsigned const offset = arch[j].offset;
@@ -2339,19 +2444,19 @@ void PackMachFat::pack(OutputFile *fo)
                 packer.pack(fo);
             }
         } break;
-        case PackMachFat::CPU_TYPE_POWERPC64LE: {
+        case PackMachFat::CPU_TYPE_POWERPC64: {
             typedef N_Mach::Mach_header<MachClass_LE64::MachITypes> Mach_header;
             Mach_header hdr;
             fi->readx(&hdr, sizeof(hdr));
             if (hdr.filetype==Mach_header::MH_EXECUTE) {
-                PackMachPPC64LE packer(fi);
+                PackMachPPC64 packer(fi);
                 packer.initPackHeader();
                 packer.canPack();
                 packer.updatePackHeader();
                 packer.pack(fo);
             }
             else if (hdr.filetype==Mach_header::MH_DYLIB) {
-                PackDylibPPC64LE packer(fi);
+                PackDylibPPC64 packer(fi);
                 packer.initPackHeader();
                 packer.canPack();
                 packer.updatePackHeader();
@@ -2444,18 +2549,18 @@ void PackMachFat::unpack(OutputFile *fo)
                 packer.unpack(fo);
             }
         } break;
-        case PackMachFat::CPU_TYPE_POWERPC64LE: {
+        case PackMachFat::CPU_TYPE_POWERPC64: {
             N_Mach::Mach_header<MachClass_LE64::MachITypes> hdr;
             typedef N_Mach::Mach_header<MachClass_LE64::MachITypes> Mach_header;
             fi->readx(&hdr, sizeof(hdr));
             if (hdr.filetype==Mach_header::MH_EXECUTE) {
-                PackMachPPC64LE packer(fi);
+                PackMachPPC64 packer(fi);
                 packer.initPackHeader();
                 packer.canUnpack();
                 packer.unpack(fo);
             }
             else if (hdr.filetype==Mach_header::MH_DYLIB) {
-                PackDylibPPC64LE packer(fi);
+                PackDylibPPC64 packer(fi);
                 packer.initPackHeader();
                 packer.canUnpack();
                 packer.unpack(fo);
@@ -2474,7 +2579,7 @@ void PackMachFat::unpack(OutputFile *fo)
     }
 }
 
-bool PackMachFat::canPack()
+tribool PackMachFat::canPack()
 {
     struct Mach_fat_arch const *const arch = &fat_head.arch[0];
 
@@ -2522,10 +2627,10 @@ bool PackMachFat::canPack()
                     return false;
             }
         } break;
-        case PackMachFat::CPU_TYPE_POWERPC64LE: {
-            PackMachPPC64LE packer(fi);
+        case PackMachFat::CPU_TYPE_POWERPC64: {
+            PackMachPPC64 packer(fi);
             if (!packer.canPack()) {
-                PackDylibPPC64LE pack2r(fi);
+                PackDylibPPC64 pack2r(fi);
                 if (!pack2r.canPack())
                     return false;
             }
@@ -2542,7 +2647,7 @@ bool PackMachFat::canPack()
     return true;
 }
 
-int PackMachFat::canUnpack()
+tribool PackMachFat::canUnpack()
 {
     struct Mach_fat_arch const *const arch = &fat_head.arch[0];
 
@@ -2592,10 +2697,10 @@ int PackMachFat::canUnpack()
             else
                 ph.format = packer.getFormat(); // FIXME: copy entire PackHeader
         } break;
-        case PackMachFat::CPU_TYPE_POWERPC64LE: {
-            PackMachPPC64LE packer(fi);
+        case PackMachFat::CPU_TYPE_POWERPC64: {
+            PackMachPPC64 packer(fi);
             if (!packer.canUnpack()) {
-                PackDylibPPC64LE pack2r(fi);
+                PackDylibPPC64 pack2r(fi);
                 if (!pack2r.canUnpack())
                     return 0;
                 else

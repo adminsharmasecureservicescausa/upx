@@ -3,8 +3,8 @@
 ;
 ;  This file is part of the UPX executable compressor.
 ;
-;  Copyright (C) 1996-2021 Markus Franz Xaver Johannes Oberhumer
-;  Copyright (C) 1996-2021 Laszlo Molnar
+;  Copyright (C) Markus Franz Xaver Johannes Oberhumer
+;  Copyright (C) Laszlo Molnar
 ;  All Rights Reserved.
 ;
 ;  UPX and the UCL library are free software; you can redistribute them
@@ -70,6 +70,13 @@ section         LZMA_INIT_STACK
 section LZMA_DONE_STACK
                 mov     ss, [eax]               // eax is always 0 here
                 mov     esp, [eax + 4]
+
+section         ZSTD_F
+zstd_f:
+#include "arch/i386/zstd_d_cf.S"
+section         ZSTD_S
+zstd_s:
+#include "arch/i386/zstd_d_cs.S"
 
 section DJ2BSS00
                 mov     ecx, offset length_of_bss

@@ -27,21 +27,6 @@ Foreword
   Markus & Laszlo
 
 
-Introduction
-------------
-
-  Welcome to the UPX source code release!
-
-  UPX is not a toy for kids. Apart from basic knowledge about executables
-  and data compression you will need to be firm in C++, assembler,
-  Perl and Makefiles. Probably some other things as well.
-
-  If you can't manage to compile it then the sources are
-  probably not for you. Don't email us for help.
-
-  The authors use Linux for development. You might want to as well.
-
-
 Short overview
 --------------
 
@@ -56,53 +41,214 @@ Short overview
      are #included by the individual executable format handlers.
 
 
-Prerequisites
--------------
-
-  - first of all you need to build the UCL compression library
-    http://www.oberhumer.com/opensource/ucl/
-    Use "CC=gcc -std=gnu89" especially with gcc-6.3 and gcc-7.1.
-    To build for native aarch64 (64-bit ARM) the files config.guess
-    and config.sub must be updated according to the recipe at
-    https://www.gnu.org/software/gettext/manual/html_node/config_002eguess.html
-
-
 Tools needed to build/modify the UPX sources
 --------------------------------------------
 
-  - A C++ compiler that supports C++ 14: gcc >= 6.1 or clang.
+  - A C++ compiler that fully implements C++17: clang-5, gcc-8 or msvc-2019-16.11
+    (older or other compilers may work but are unsupported, use at your own risk)
 
-  - GNU make 3.81 or better
+  - GNU make
 
-  - zlib and zlib-devel [or zlib-dev] software packages for your
-    host environment
-
-  - LZMA SDK from https://github.com/upx/upx-lzma-sdk
-    When using git run 'git submodule update --init --recursive'.
+  - CMake 3.13 or better; see https://cmake.org/
 
 
 To compile the packer sources
 -----------------------------
 
-  Set the environment variable UPX_UCLDIR to point to your
-  UCL build directory, e.g.
-
-     set UPX_UCLDIR=c:\src\ucl-1.03                   (DOS / Windows)
-     export UPX_UCLDIR=$HOME/local/src/ucl-1.03       (Unix)
-
-  Finally type
-
-     make all
+  - just run "make" in the top-level source directory
 
 
 If you want to modify the stub sources you'll also need
 -------------------------------------------------------
 
-  - Perl & Python
+  - Podman/Docker: see misc/podman/rebuild-stubs - this
+    is the preferred way of rebuilding the stubs
 
-  - upx-stubtools - a number of cross-assemblers and cross-compilers.
-    Precompiled binaries for i386-linux hosts are available from
-    https://github.com/upx/upx-stubtools/releases
+  - otherwise you will need:
+    - a Linux host system with Perl, Python2 and some older compat-libs
+    - upx-stubtools - a number of cross-assemblers and cross-compilers.
+      Precompiled binaries for amd64-linux hosts are available from
+      https://github.com/upx/upx-stubtools/releases
+
+  - The C-coded decompressors src/stub/src/c/lzma_d_c.c, zstd_d_c.c and
+    misa77_d_c.c
+    are compiled into raw code blobs src/stub/src/arch/*/*_d_c?.S
+    by the Makefile.extra files, separately from the stubs:
+        $ cd src/stub; make extra-all              # all architectures
+        $ cd src/stub; make -C src/arch/amd64 -f Makefile.extra   # amd64 only
+    A blob is pasted into a stub as bytes and cannot be linked, so it
+    must not call libgcc helpers; on amd64 the blob build fails if the
+    object file has relocations. After changing a blob, rebuild the
+    stubs that include it, e.g. {amd64,arm64}-linux.elf-fold.h and
+    {amd64,arm64}-linux.elf-so_fold.h for zstd and misa77, and
+    {amd64,arm64}-win64.pe.h for both too.
+
+  - vendor/misa77 is the git submodule upx-vendor-misa77: misa77
+    (https://github.com/welcome-to-the-sunny-side/misa77, MIT License),
+    reduced to the files that UPX builds. Only its compressor is used, and
+    only one file of it is built: misc/misa77/compress_misa77_enc.cpp
+    includes misa77's baseline code for the host (SSE2 on x86-64, NEON on
+    arm64, portable C++ elsewhere), as the library upx_vendor_misa77 in
+    C++20; upx stays C++17. It needs a 64-bit little-endian host and gcc
+    or clang; otherwise, or with -DUPX_CONFIG_DISABLE_MISA77=ON, UPX is
+    built without --misa77.
+    Decompression uses misa77_d_c.c, also in "upx -t" and "upx -d".
+
+
+Testing
+-------
+
+  - "make test" builds the release version and runs ctest;
+    "make all+test" does this for the debug and release versions.
+
+  - The ctest self-pack tests pack upx itself with each compression method
+    and level, then list, test, unpack, compare and run it. On amd64 Linux
+    with zstd built in they also cover --zstd.
+
+  - Run the full ctest set after a change: with a filter such as
+    "ctest -R zstd" the upx-compare-* tests compare against upx-unpacked
+    from an earlier run, which may be stale.
+
+  - misc/testsuite/mimic_ctest.sh runs the same self-pack tests without
+    CMake, e.g. under an emulator; "make run-testsuite" runs the separate
+    upx-testsuite (see step 13 below).
+
+  - The CI job job-linux-zigcc (.github/workflows/ci.yml) builds with
+    "zig cc" for many targets; to reproduce e.g. x86_64-linux-musl
+    locally, unpack the Zig release the job uses, apply
+    misc/patches/zig/0001-x.patch, and create the zig-cc, zig-cxx, zig-ar
+    and zig-ranlib wrapper scripts in a directory on $PATH, as the job
+    does in ~/.local/bin; then:
+      $ export ZIG_TARGET=x86_64-linux-musl ZIG_PIC= ZIG_FLAGS=
+      $ make UPX_XTARGET=zig/$ZIG_TARGET xtarget/release CC=zig-cc \
+          CXX=zig-cxx CMAKE_AR=$HOME/.local/bin/zig-ar \
+          CMAKE_RANLIB=$HOME/.local/bin/zig-ranlib
+      $ make build/zig/$ZIG_TARGET/release+test
+    (CMAKE_AR and CMAKE_RANLIB need the full paths of the wrappers.)
+
+  - win64/pe can be tested on Linux: "zig cc -target x86_64-windows-gnu"
+    builds test EXEs and DLLs, and wine runs them. Pack with --exact to
+    compare unpacked files byte by byte; without it unpacking rebuilds
+    parts of the PE headers. "upx -t" and unpacking use the zstd library,
+    not the stub decoder: only running a packed file tests the stub. Wine
+    commits stack pages more freely than Windows, so the stack probing in
+    the zstd glue (amd64-win64.pe.S, ZSTD_HEAD) needs real Windows.
+
+  - arm64 win64/pe: "zig cc -target aarch64-windows-gnu" builds test
+    files; pack, "upx -t" and unpack work as above, but nothing here runs
+    them. The stub's zstd glue (arm64-win64.pe.S: ZSTD_PROBE, PECALLZS or
+    PECALLZF, ZSTD_CHECK) is plain AArch64 code: copied into a small Linux
+    program with the decoder it runs under qemu-aarch64. Running packed
+    files, and with it the stack probing, needs Windows on arm64.
+
+  - --misa77 for win64/pe: the decoder's work memory lies in the zero-filled
+    part of UPX1 (see PeFile::pack0, stub_wrkmem_rva). Without Windows the
+    stub can still be run up to the end of decompression: map the packed
+    file's sections at its image base in a Linux program, replace the first
+    instruction of PEMAIN10 with a trap (amd64: int3, found after
+    MISA77_TAIL) or a branch back into the program (arm64, under
+    qemu-aarch64; the program must not be linked at the PE's image base,
+    often 0x400000), call the entry point, and compare the image with the
+    original file's sections; the code section still differs by the
+    filter. Running packed files, and with it the rest of the stub, needs
+    Windows.
+
+  - Other architectures can be tested on an x86-64 Linux host with
+    qemu-user and a target root directory, no root access needed; e.g.
+    for arm64 on Ubuntu:
+      - download the arm64 .deb files of libc6 (plus libc6-dev and
+        libgcc-NN-dev to build test programs, and any programs to test)
+        from http://ports.ubuntu.com/ubuntu-ports/, unpack each with
+        "dpkg-deb -x FILE.deb ROOT", and add the merged-/usr symlinks
+        "ln -s usr/lib ROOT/lib" (same for bin and sbin)
+      - run programs with "qemu-aarch64 -L ROOT ./program"
+      - for a cross linker, "apt-get download binutils-aarch64-linux-gnu"
+        and unpack it the same way (set LD_LIBRARY_PATH to its
+        usr/lib/x86_64-linux-gnu); then use
+        "clang --target=aarch64-linux-gnu --sysroot=ROOT --ld-path=..."
+      - upx refuses files without the execute bit, and distributions
+        install shared libraries without it: pack a "chmod +x" copy
+    Note that some packed Ubuntu 26.04 arm64 system libraries (libselinux,
+    libpcre2-8) crash under qemu with every compression method.
+
+  - ctest does not cover --zstd and --misa77 on arm64. misc/testsuite automates the
+    setup above and the tests below on an x86-64 Ubuntu host:
+      $ misc/testsuite/qemu_arm64_setup_root.sh WORKDIR  # downloads ~30 MB
+      $ misc/testsuite/qemu_arm64_test.sh build/release/upx WORKDIR
+    They need curl, sha256sum, dpkg-deb, apt-get, python3, clang with the
+    AArch64 target, and qemu-aarch64 (qemu-user); the test script exits
+    non-zero if any case fails. The tests, under qemu:
+      - files up to 512 KiB (small decoder) and larger ones (fast
+        decoder), with --zstd, --zstd --small and a few levels, the same
+        for --misa77, plus --nrv2e and --lzma for comparison
+      - static programs, dynamic PIE programs (e.g. bash, ls) and
+        shared libraries loaded by a test program
+      - for each: run it and compare output and exit code with the
+        original, then "upx -t", "upx -d" and compare with the original
+    A static PIE without DT_INIT (e.g. "ld -shared -e _start") is refused
+    by every method ("need DT_INIT"), so link static test programs as
+    ET_EXEC. The Ubuntu system libraries that crash when packed (see
+    above) are not part of the test script.
+
+
+Developer quick start
+---------------------
+ 1)  $ mkdir my-upx; cd my-upx  # new directory for safety and convenience
+ 2)  $ git clone https://github.com/upx/upx.git
+ 3)  $ git clone https://github.com/upx/upx-testsuite.git
+ 4)  # Optional for re-building stubs:
+ 4a)    $ pushd upx/src/stub  # my-upx/upx/src/stub
+ 4b)    $ wget https://github.com/upx/upx-stubtools/releases/download/v20221212/bin-upx-20221212.tar.xz
+          # Extract to $HOME/bin/bin-upx or $HOME/local/bin/bin-upx.
+          # See directions in: https://github.com/upx/upx-stubtools
+
+          # Some of the pre-built tools need i386 libz.  On Ubuntu:
+          #   # dpkg --add-architecture i386
+          #   # apt-get update
+          #   # apt-get install zlib1g-dev:i386 libc6-dev:i386
+          #   # apt-get install crossbuild-essential-riscv64  # for example
+          # aarch64-linux-gnu/4.9.2/cc1 needs libmpfr.so.4.  Make a symlink:
+          #   # ln -s /usr/lib/x86_64-linux-gnu/libmpfr.so.6 /usr/lib/x86_64-linux-gnu/libmpfr.so.4
+          # or, without root, put the symlink in a private directory and
+          # add that to LD_LIBRARY_PATH when building the stubs:
+          #   $ mkdir -p $HOME/.local/lib/upx-stubtools-compat
+          #   $ ln -s /usr/lib/x86_64-linux-gnu/libmpfr.so.6 $HOME/.local/lib/upx-stubtools-compat/libmpfr.so.4
+          #   $ export LD_LIBRARY_PATH=$HOME/.local/lib/upx-stubtools-compat
+          # The riscv64 stubs use the system's riscv64-linux-gnu-gcc,
+          # which is not part of upx-stubtools (crossbuild-essential-riscv64).
+
+ 4c)    $ make clean; make  # verify that you can re-build stubs
+ 4d)    $ popd  # my-upx
+ 5)  $ cd upx  # my-upx/upx
+ 6)  $ git submodule update --init  # compression algorithms, etc.
+        # DO NOT TOUCH vendor/...
+        # After a git merge/pull/etc, then use "git status"
+        # to check whether the vendor directory is clean;
+        # if not, then update via "git submodule update".
+        # If stuck, then reset via "rm -rf vendor; git submodule update --init".
+ 7)  $ mkdir -p build/debug build/release
+ 8)  $ pushd build/debug  # my-upx/upx/build/debug
+
+9a)  Install GNU g++ so that it is used when invoking "c++" compiler.
+     On Ubuntu 24.04 with
+        cmake: cmake version 3.28.3
+        g++: Ubuntu clang version 18.1.3 (1ubuntu1)
+        /lib/llvm-18/lib/cmake/llvm/HandleLLVMOptions.cmake:
+           add_flag_if_supported("-fno-lifetime-dse" CMAKE_CXX_FLAGS)
+     then cmake invoking c++ uses -fno-lifetime-dse but gets
+        c++: error: unknown argument: '-fno-lifetime-dse'
+     Commenting out the "add_flag_if_supported' line still uses that unknown argument.
+     Installing g++ avoids the problem.
+9b)  $ cmake ../..  # configure cmake
+10)  $ cmake --build . --verbose  # optional "--verbose"
+        # This relies on stub/*.h, which YOU must re-build if necessary.
+        # When in doubt, then use "cd src/stub; make clean; make".
+11)  $ popd  # my-upx/upx
+12)  $ cd src  # my-upx/upx/src
+12a)    On MacOS: install homebrew (https:://brew.sh), then "brew install coreutils"
+        and put <some_prefix>/opt/coreutils/libexec/gnubin into PATH so that
+        "readlink -en" and "sha256sum -b" work.
+13)  $ make run-testsuite 2>&1  |  tee testsuite.log
 
 
 Misc. notes
@@ -118,9 +264,9 @@ Misc. notes
   - Use gcc extensions and other compiler specific stuff only through
     macros.
 
-***
 
 Some conventions:
+-----------------
 
   - follow our coding style
   - indent level = 4
@@ -128,18 +274,5 @@ Some conventions:
 
   - Use throwSomeException() functions instead of throw SomeException():
     this makes the code shorter if used often.
-
-***
-
-Patches/Contributions
-
-  - Please send us bug fixes/contributions only using
-
-      diff -u oldfile newfile
-
-    or
-
-      diff -uNr olddirectory newdirectory
-
 
 # vim:set ts=4 sw=4 et:

@@ -198,3 +198,70 @@ zstd_small:  // -Os UPX_ZSTD_FAST=0
     .balign 4
 zstd_fast:  // -O2 UPX_ZSTD_FAST=1
 #include "arch/arm64/v8/zstd_d_cf.S"
+
+#define M_MISA77        18
+
+// misa77: C-coded upx_misa77_decompress(x0= src, w1= src_len, x2= dst,
+// x3= &dstlen, x4= wrkmem) -> w0. MISA77_DAISY goes before ZSTD_DAISY, as
+// ZSTD_DAISY ends the daisy chain (bne not_zstd); its body (MISA77_ELF00 to
+// MISA77_DEC20) goes after the zstd sections. The work memory comes from
+// mmap and is unmapped after the call; it need not be initialized. Its size
+// is UPX_MISA77_WRKMEM_SIZE() in c/misa77_d_c.c of the capacity of dst: the
+// decoder rejects a stream that is larger than that capacity, so this is
+// enough also for corrupt input.
+// buildLinuxLoader picks MISA77_ELF10+MISA77_DEC10 (small)
+// or MISA77_ELF20+MISA77_DEC20 (fast).
+  section MISA77_DAISY
+    cmp meth,#M_MISA77; beq misa77_go
+
+  section MISA77_ELF00
+    b not_zstd  // no zstd sections: fall-through ends the daisy chain
+misa77_go:
+    stp x0,x1,[sp,#-8*NBPW]!  // MATCH_97  src,src_len; dst,&dstlen; lr,wrkmem; len,-
+    stp x2,x3,[sp,#2*NBPW]
+    str lr,[sp,#4*NBPW]
+    ldr w1,[x3]  // capacity of dst
+    mov w9,#0x40000; cmp w1,w9; csel w1,w1,w9,ls  // at most one block
+    mov w9,#25; mul w1,w1,w9; lsr w1,w1,#3
+    mov w9,#7712; add w1,w1,w9  // len= UPX_MISA77_WRKMEM_SIZE(capacity)
+    str x1,[sp,#6*NBPW]
+    mov x0,#0  // addr
+    mov w2,#3  // PROT_READ|PROT_WRITE
+    mov w3,#0x22  // MAP_PRIVATE|MAP_ANONYMOUS
+    mov x4,#-1  // fd
+    mov x5,#0  // offset
+    mov w8,#222  // __NR_mmap
+    svc #0
+    cmn x0,#4095; blo 0f  // C: x0 in -4095..-1, an errno
+    brk #0  // no work memory
+0:
+    str x0,[sp,#5*NBPW]
+    mov x4,x0  // arg5= wrkmem
+    ldp x0,x1,[sp,#0*NBPW]  // arg1= src, arg2= src_len
+    ldp x2,x3,[sp,#2*NBPW]  // arg3= dst, arg4= &dstlen
+
+  section MISA77_ELF10
+    bl misa77_small
+  section MISA77_ELF20
+    bl misa77_fast
+
+  section MISA77_ELF30
+    str w0,[sp,#1*NBPW]  // return value
+    ldr x0,[sp,#5*NBPW]  // wrkmem
+    ldr x1,[sp,#6*NBPW]  // len
+    mov w8,#215  // __NR_munmap
+    svc #0
+    ldr w0,[sp,#1*NBPW]  // return value, to f_expand
+    ldr lr,[sp,#4*NBPW]
+    add sp,sp,#8*NBPW  // MATCH_97
+    ret
+
+// freestanding C decoders, see src/stub/src/c/misa77_d_c.c and arch/arm64/v8/Makefile.extra
+  section MISA77_DEC10
+    .balign 4
+misa77_small:  // -Os UPX_MISA77_FAST=0
+#include "arch/arm64/v8/misa77_d_cs.S"
+  section MISA77_DEC20
+    .balign 4
+misa77_fast:  // -O2 UPX_MISA77_FAST=1
+#include "arch/arm64/v8/misa77_d_cf.S"

@@ -440,8 +440,11 @@ off_t PackLinuxElf::pack3(OutputFile *fo, Filter &ft) // return length of output
     // end debugging aid
 
     super::pack3(fo, ft);  // append the decompressor
-    set_te16(&linfo.l_lsize, up4(  // MATCH03: up4
-    get_te16(&linfo.l_lsize) + len - sz_pack2a));
+    unsigned const l_lsize = up4(  // MATCH03: up4
+        get_te16(&linfo.l_lsize) + len - sz_pack2a);
+    if (l_lsize >= (1u << 16))  // LE16 l_info.l_lsize
+        throwInternalError("loader too large");
+    set_te16(&linfo.l_lsize, l_lsize);
     total_out = fpad4(fo, total_out);  // MATCH03
     return total_out;
 }
@@ -1278,10 +1281,20 @@ PackLinuxElf::zstd_loader_sections() const
                  : "ZSTD_DAISY,ZSTD_ELF00,ZSTD_ELF20,ZSTD_ELF30,ZSTD_DEC20";
 }
 
+// Stub sections for M_MISA77 after MISA77_DAISY, see
+// src/stub/src/{amd64,arm64}-expand.S: the same choice of decoder as for zstd.
+char const *
+PackLinuxElf::misa77_loader_sections() const
+{
+    return zstd_small_decoder()
+        ? "MISA77_ELF00,MISA77_ELF10,MISA77_ELF30,MISA77_DEC10"
+        : "MISA77_ELF00,MISA77_ELF20,MISA77_ELF30,MISA77_DEC20";
+}
+
 int const *
 PackLinuxElf64amd::getCompressionMethods(int method, int level) const
 {
-    return Packer::getDefaultCompressionMethods_le32_zstd(method, level);
+    return Packer::getDefaultCompressionMethods_le32_zstd_misa77(method, level);
 }
 
 int const *
@@ -1296,7 +1309,7 @@ PackLinuxElf64amd::getFilters() const
 int const *
 PackLinuxElf64arm::getCompressionMethods(int method, int level) const
 {
-    return Packer::getDefaultCompressionMethods_le32_zstd(method, level);
+    return Packer::getDefaultCompressionMethods_le32_zstd_misa77(method, level);
 }
 
 int const *
@@ -1816,7 +1829,7 @@ PackLinuxElf64::buildLinuxLoader(
 //   EXP_TAIL  FIXME: unfilter
 //   SO_TAIL
 //   SO_MAIN  C-language supervision based on PT_LOADs
-        char sec[256]; memset(sec, 0, sizeof(sec));  // debug convenience
+        char sec[512]; memset(sec, 0, sizeof(sec));  // debug convenience
         int len = 0;
         unsigned m_decompr = methods_used | (1u << (0xFF & ph_forced_method(ph.method)));
         len += snprintf(sec, sizeof(sec), "%s", "SO_HEAD,ptr_NEXT,EXP_HEAD");
@@ -1835,8 +1848,15 @@ PackLinuxElf64::buildLinuxLoader(
             len += snprintf(&sec[len], sizeof(sec) - len, ",%s",
                 "LZMA_DAISY,LZMA_ELF00,LZMA_DEC20,LZMA_DEC30");
         }
+        if (((1u<<M_MISA77)) & m_decompr) {  // only amd64 and arm64 offer M_MISA77
+            // before ZSTD_DAISY, which ends the daisy chain
+            len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "MISA77_DAISY");
+        }
         if (((1u<<M_ZSTD)) & m_decompr) {  // only amd64 and arm64 offer M_ZSTD
             len += snprintf(&sec[len], sizeof(sec) - len, ",%s", zstd_loader_sections());
+        }
+        if (((1u<<M_MISA77)) & m_decompr) {
+            len += snprintf(&sec[len], sizeof(sec) - len, ",%s", misa77_loader_sections());
         }
         len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "EXP_TAIL");
         // End of daisy-chain fall-through.
@@ -1847,7 +1867,8 @@ PackLinuxElf64::buildLinuxLoader(
             len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "STRCON");
         }
         len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "SO_TAIL,SO_MAIN");
-        (void)len;  // Pacify the anal-retentive static analyzer which hates a good idiom.
+        if (len >= (int)sizeof(sec))
+            throwInternalError("loader sections");
         NO_printf("\n%s\n", sec);
         addLoader(sec, nullptr);
         relocateLoader();
@@ -1865,7 +1886,7 @@ PackLinuxElf64::buildLinuxLoader(
          ||  this->e_machine==Elf64_Ehdr::EM_RISCV
          ) { // main program with ELF2 de-compressor (folded portion)
         initLoader(this->e_machine, fold, szfold);
-        char sec[256]; memset(sec, 0, sizeof(sec));  // debug convenience
+        char sec[512]; memset(sec, 0, sizeof(sec));  // debug convenience
         int len = 0;
         unsigned m_decompr = methods_used | (1u << (0xFF & ph_forced_method(ph.method)));
         len += snprintf(sec, sizeof(sec), "%s", ".text,EXP_HEAD");
@@ -1882,8 +1903,15 @@ PackLinuxElf64::buildLinuxLoader(
             len += snprintf(&sec[len], sizeof(sec) - len, ",%s",
                 "LZMA_DAISY,LZMA_ELF00,LZMA_DEC20,LZMA_DEC30");
         }
+        if (((1u<<M_MISA77)) & m_decompr) {  // only amd64 and arm64 offer M_MISA77
+            // before ZSTD_DAISY, which ends the daisy chain
+            len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "MISA77_DAISY");
+        }
         if (((1u<<M_ZSTD)) & m_decompr) {  // only amd64 and arm64 offer M_ZSTD
             len += snprintf(&sec[len], sizeof(sec) - len, ",%s", zstd_loader_sections());
+        }
+        if (((1u<<M_MISA77)) & m_decompr) {
+            len += snprintf(&sec[len], sizeof(sec) - len, ",%s", misa77_loader_sections());
         }
         len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "EXP_TAIL");
         // EXP_TAIL ends at the upx_mmap_and_fd label, which main2.c calls when
@@ -1899,7 +1927,8 @@ PackLinuxElf64::buildLinuxLoader(
         if (hasLoaderSection("STRCON")) {
             len += snprintf(&sec[len], sizeof(sec) - len, ",%s", "STRCON");
         }
-        (void)len;
+        if (len >= (int)sizeof(sec))
+            throwInternalError("loader sections");
         NO_printf("\n\nbuildLinuxLoader64 (main fold ELF2): %s\n", sec);
         addLoader(sec, nullptr);
         relocateLoader();
@@ -7891,6 +7920,103 @@ void PackLinuxElf64::un_DT_INIT(
     }
 }
 
+// "upx -t": unpack(nullptr) checks the compressed data, but not the
+// loader, which only matters when the packed program runs. pack3() stores
+// the adler32 of the loader in l_info.l_checksum (PackUnix::patchLoaderChecksum).
+void PackLinuxElf64::test()
+{
+    super::test();
+    checkLoaderChecksum();
+}
+
+// Where the loader is, as l_info.l_checksum covers it:
+//   main program: from the entry point (arm64: 4 bytes before it) to the
+//     end of the PT_LOAD that contains it
+//   shared library: e_entry holds the file offset of the loader (only the
+//     low 32 bits, without the load address; see PackLinuxElf::pack3),
+//     to the end of the PT_LOAD that contains that file offset
+// This holds for the UPX versions in checkLoaderVersion(); the layout of
+// other versions differs (e.g. 3.91 to 3.95 have more words in front of the
+// loader). So the check runs only if the range is plausible and holds the
+// identification string of such a version, which every loader has: else it
+// is skipped, and "upx -t" checks only the compressed data, as before.
+// Only amd64 and arm64, the architectures that were checked.
+void PackLinuxElf64::checkLoaderChecksum()
+{
+    if (e_machine != Elf64_Ehdr::EM_X86_64 && e_machine != Elf64_Ehdr::EM_AARCH64)
+        return;
+    if (UPX_MAGIC_LE32 != get_le32(&linfo.l_magic))
+        return;
+    unsigned const l_lsize = get_te16(&linfo.l_lsize);
+    // as in unpack(): a shared library has PT_DYNAMIC, but not DF_1_PIE
+    bool const is_shlib = elf_find_ptype(Elf64_Phdr::PT_DYNAMIC, phdri, e_phnum) &&
+        !(Elf64_Dyn::DF_1_PIE & elf_unsigned_dynamic(Elf64_Dyn::DT_FLAGS_1));
+    upx_uint64_t const entry = get_te64(&ehdri.e_entry);
+    upx_uint64_t start = 0, end = 0;
+    for (unsigned j = 0; j < e_phnum; ++j) {
+        Elf64_Phdr const *const phdr = &phdri[j];
+        if (!is_LOAD(phdr))
+            continue;
+        upx_uint64_t const offset = get_te64(&phdr->p_offset);
+        upx_uint64_t const filesz = get_te64(&phdr->p_filesz);
+        if (is_shlib) {
+            upx_uint64_t const off = entry & 0xffffffffu;
+            if (offset <= off && off - offset < filesz) {
+                start = off;
+                end = offset + filesz;
+                break;
+            }
+        } else {
+            upx_uint64_t const vaddr = get_te64(&phdr->p_vaddr);
+            if (vaddr <= entry && entry - vaddr < filesz) {
+                start = offset + (entry - vaddr);
+                if (e_machine == Elf64_Ehdr::EM_AARCH64)
+                    start -= 4;
+                end = offset + filesz;
+                break;
+            }
+        }
+    }
+    // plausible: the range is a little smaller than l_lsize, which also
+    // counts some words in front of the loader and padding
+    if (end == 0 || start >= end || end > (upx_uint64_t) file_size || end - start >= l_lsize ||
+        l_lsize - (end - start) > 64)
+        return;
+    unsigned const len = (unsigned) (end - start);
+    MemBuffer buf(len);
+    fi->seek(start, SEEK_SET);
+    fi->readx(buf, len);
+    if (!checkLoaderVersion(raw_bytes(buf, len), len))
+        return;
+    if (upx_adler32(buf, len) != get_te32(&linfo.l_checksum))
+        throw Exception("loader checksum error");
+}
+
+// The identification string in the loader, from getIdentstr() in packer.cpp:
+// "$Id: UPX 4.24 Copyright (C) 1996-2024 ..." or, with --small,
+// "$Id: UPX (C) 1996-2024 ...". True for UPX 3.99 and later (3.99 has
+// 2022, the last 3.9x release 3.96 has 2020): the layout above holds for
+// every release from 3.99 to 5.3.1, programs and shared libraries.
+bool PackLinuxElf64::checkLoaderVersion(byte const *p, unsigned len)
+{
+    static const char id[] = "$Id: UPX ";
+    unsigned const n = sizeof(id) - 1;
+    for (unsigned i = 0; i + n + 18 <= len; ++i) {
+        if (memcmp(p + i, id, n) != 0)
+            continue;
+        byte const *const v = p + i + n;
+        if (isdigit(v[0]) && v[1] == '.' && isdigit(v[2]) && isdigit(v[3])) // "4.24"
+            return (v[0] - '0') * 100 + (v[2] - '0') * 10 + (v[3] - '0') >= 399;
+        if (memcmp(v, "(C) 1996-", 9) == 0 && isdigit(v[9]) && isdigit(v[10]) &&
+            isdigit(v[11]) && isdigit(v[12])) // the year
+            return (v[9] - '0') * 1000 + (v[10] - '0') * 100 + (v[11] - '0') * 10 +
+                       (v[12] - '0') >=
+                   2022;
+        return false;
+    }
+    return false;
+}
+
 void PackLinuxElf64::unpack(OutputFile *fo)
 {
     if (e_phoff != sizeof(Elf64_Ehdr)) {// Phdrs not contiguous with Ehdr
@@ -7989,7 +8115,7 @@ void PackLinuxElf64::unpack(OutputFile *fo)
         ) {
             unsigned b_method = ibuf[0];
             unsigned b_extra  = ibuf[3];
-            if (M_ZSTD >= b_method && 0 == b_extra) {
+            if (M_MISA77 >= b_method && 0 == b_extra) {
                 unsigned where = fi->seek( -(upx_off_t)(ph.c_len + szb_info), SEEK_CUR);
                 szb_info = 12;
                 fi->readx(&bhdr, szb_info);

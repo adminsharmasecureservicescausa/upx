@@ -2,8 +2,7 @@
 
 name: Extra Cross Builds
 
-on: [workflow_dispatch]
-
+on: workflow_dispatch
 defaults: { run: { shell: bash } }
 
 env:
